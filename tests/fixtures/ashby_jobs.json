@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    {
+      "id": "ashby-77",
+      "title": "Junior AI Data Engineer",
+      "location": "Remote",
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "publishedAt": "2026-12-14T08:30:00Z",
+      "jobUrl": "https://jobs.ashbyhq.com/exampleco/ashby-77",
+      "applyUrl": "https://jobs.ashbyhq.com/exampleco/ashby-77/application",
+      "descriptionHtml": "<p>Build LLM evaluation harnesses in Python and SQLite.</p>",
+      "compensationTierSummary": "INR 12L - 16L"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+# Deterministic ranking rubric and skill alias dictionary.
+# Factor weights must sum to 100.
+scoring_version: 1
+neutral_unknown_value: 0.5
+
+weights:
+  required_skills: 30
+  experience: 20
+  projects_domain: 15
+  role_preference: 15
+  location_work: 10
+  preferred_skills: 5
+  freshness: 5
+
+skill_aliases:
+  Python:
+    - python
+    - python3
+  PostgreSQL:
+    - postgresql
+    - postgres
+    - psql
+  SQL:
+    - sql
+  SQLite:
+    - sqlite
+    - sqlite3
+  FastAPI:
+    - fastapi
+  Django:
+    - django
+  Docker:
+    - docker
+  Redis:
+    - redis
+  Git:
+    - git
+  Java:
+    - java
+  JavaScript:
+    - javascript
+    - js
+    - ecmascript
+  TypeScript:
+    - typescript
+    - ts
+  React:
+    - react
+    - reactjs
+  Go:
+    - golang
+  Linux:
+    - linux
+  Pytest:
+    - pytest

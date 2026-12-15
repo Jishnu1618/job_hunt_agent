@@ -1,0 +1,48 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+token.json
+*oauth*secret*.json
+
+# Private runtime data, resumes, databases, and logs
+data/
+resumes/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# Private local configuration (keep *.example.* tracked)
+config/profile.json
+config/targets.yaml
+config/qa_bank.json
+config/kill_switch.flag
+
+# Node / frontend (Phase 3+)
+frontend/node_modules/
+frontend/dist/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

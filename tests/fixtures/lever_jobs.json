@@ -1,0 +1,21 @@
+[
+  {
+    "id": "lever-001",
+    "text": "Software Engineer Intern (Backend)",
+    "hostedUrl": "https://jobs.lever.co/exampleco/lever-001",
+    "applyUrl": "https://jobs.lever.co/exampleco/lever-001/apply",
+    "createdAt": 1797336000000,
+    "workplaceType": "hybrid",
+    "categories": {
+      "location": "Bengaluru, India",
+      "team": "Platform"
+    },
+    "descriptionPlain": "Work on Python APIs and relational storage.",
+    "lists": [
+      {
+        "text": "Requirements",
+        "content": "<ul><li>Python</li><li>PostgreSQL</li></ul>"
+      }
+    ]
+  }
+]

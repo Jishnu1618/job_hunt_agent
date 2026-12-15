@@ -1,0 +1,26 @@
+{
+  "jobs": [
+    {
+      "id": 900101,
+      "requisition_id": "REQ-2027-BE",
+      "title": "Backend Engineering Intern",
+      "absolute_url": "https://boards.greenhouse.io/exampleco/jobs/900101",
+      "location": {
+        "name": "Bengaluru, India (Hybrid)"
+      },
+      "first_published": "2026-12-15T10:00:00Z",
+      "updated_at": "2026-12-15T12:00:00Z",
+      "content": "&lt;p&gt;Build APIs with Python and PostgreSQL.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Required: Python, SQL&lt;/li&gt;&lt;li&gt;Preferred: Docker&lt;/li&gt;&lt;/ul&gt;"
+    },
+    {
+      "id": 900102,
+      "requisition_id": null,
+      "title": "Junior Software Engineer",
+      "absolute_url": "https://boards.greenhouse.io/exampleco/jobs/900102",
+      "location": {
+        "name": "Remote - India"
+      },
+      "content": "<p>Full-time entry-level role working on distributed data pipelines.</p>"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "profile_version": 1,
+  "identity": {
+    "name": "Example Candidate",
+    "email": "candidate@example.invalid"
+  },
+  "education": {
+    "degree": "B.Tech",
+    "graduation_year": 2027
+  },
+  "preferences": {
+    "role_families": ["backend", "ai_data", "software"],
+    "locations": ["Kolkata", "Bengaluru", "Remote"],
+    "employment_types": ["internship", "full_time"],
+    "max_required_experience_years": 2,
+    "avoid_roles": ["manual_qa"]
+  },
+  "skills": [
+    {"name": "Python", "level": "ready", "evidence": ["project_demo"]},
+    {"name": "Redis", "level": "learning", "evidence": []}
+  ],
+  "projects": [
+    {
+      "id": "project_demo",
+      "title": "Demo API",
+      "skills": ["Python"]
+    }
+  ]
+}

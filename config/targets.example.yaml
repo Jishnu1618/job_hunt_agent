@@ -1,0 +1,7 @@
+# Synthetic example watchlist for verified public ATS boards.
+# Copy to config/targets.yaml and enable only verified board slugs.
+targets:
+  - provider: greenhouse
+    board: replace_with_verified_board_slug
+    company: Example Company
+    enabled: false

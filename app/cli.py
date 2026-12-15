@@ -1,0 +1,432 @@
+"""Command-line interface for the Local-First HITL Job Engine."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy import select
+
+from app.backup import create_backup
+from app.db import create_session_factory, create_sqlite_engine
+from app.discovery.manual import UnsafeUrlError
+from app.discovery.service import import_manual_job, list_jobs, run_discovery
+from app.models import Resume
+from app.profile import validate_profile_file
+from app.ranking import load_scoring_config
+from app.settings import AppSettings, load_settings
+from app.tracking import (
+    DuplicateApplicationError,
+    rank_active_jobs,
+    record_manual_application,
+    set_job_triage,
+)
+
+
+def _session_factory_for(settings: AppSettings):
+    if settings.db_path is None:
+        raise ValueError("db_path is not configured")
+    if not settings.db_path.is_file():
+        raise FileNotFoundError(
+            f"Database not found at {settings.db_path}. Run 'uv run alembic upgrade head' first."
+        )
+    engine = create_sqlite_engine(settings.db_path)
+    return engine, create_session_factory(engine)
+
+
+def _handle_profile_validate(settings: AppSettings, override_path: Path | None) -> int:
+    target_path = override_path.resolve() if override_path is not None else settings.profile_path
+    if target_path is None:
+        print("ERROR: profile_path is not configured.")
+        return 1
+
+    result = validate_profile_file(target_path, resumes_dir=settings.resumes_dir)
+    for warning in result.warnings:
+        print(f"WARNING: {warning}")
+    for error in result.errors:
+        print(f"ERROR: {error}")
+
+    if not result.valid or result.profile is None:
+        print("Profile validation FAILED.")
+        return 1
+
+    profile = result.profile
+    print(
+        "Profile valid: "
+        f"schema_version={profile.schema_version}, "
+        f"profile_version={profile.profile_version}, "
+        f"skills={len(profile.skills)}, "
+        f"projects={len(profile.projects)}, "
+        f"resumes={len(profile.resumes)}, "
+        f"warnings={len(result.warnings)}"
+    )
+    return 0
+
+
+def _handle_backup(settings: AppSettings, include_resumes: bool, verify_restore: bool) -> int:
+    try:
+        result = create_backup(
+            settings,
+            include_resumes=include_resumes,
+            verify_restore=verify_restore,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"Backup FAILED: {exc}")
+        return 1
+
+    print(
+        f"Backup created: {result.archive_path.name} "
+        f"(files={len(result.included_files)}, "
+        f"verified={result.verified_restore}, "
+        f"integrity_ok={result.integrity_ok}, "
+        f"pruned={result.pruned_count})"
+    )
+    return 0
+
+
+def _handle_discover(settings: AppSettings, targets_path: Path | None, dry_run: bool) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Discovery FAILED: {exc}")
+        return 1
+
+    try:
+        report = run_discovery(
+            settings,
+            factory,
+            targets_path=targets_path.resolve() if targets_path is not None else None,
+            dry_run=dry_run,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Discovery FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+    print(
+        f"Discovery complete: targets={report.targets_processed}, "
+        f"dry_run={report.dry_run}, errors={len(report.errors)}"
+    )
+    for outcome in report.outcomes:
+        status = "ok" if outcome.complete else f"error: {outcome.error}"
+        print(
+            f"- {outcome.provider}/{outcome.board} ({outcome.company}): "
+            f"fetched={outcome.fetched_count}, inserted={outcome.inserted_jobs}, "
+            f"updated={outcome.updated_jobs}, closed={outcome.closed_jobs} [{status}]"
+        )
+    return 0 if not report.errors or any(o.complete for o in report.outcomes) else 1
+
+
+def _handle_import_job(settings: AppSettings, args: argparse.Namespace) -> int:
+    jd_text: str | None = args.jd_text
+    if args.jd_file is not None:
+        jd_text = Path(args.jd_file).read_text(encoding="utf-8")
+
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Import FAILED: {exc}")
+        return 1
+
+    try:
+        job = import_manual_job(
+            factory,
+            company=args.company,
+            title=args.title,
+            url=args.url,
+            jd_text=jd_text,
+            location=args.location,
+        )
+    except (UnsafeUrlError, ValueError, RuntimeError) as exc:
+        print(f"Import FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+    print(
+        f"Imported job #{job.id}: {job.title} @ {job.company} "
+        f"(remote={job.remote_type}, status={job.triage_status})"
+    )
+    return 0
+
+
+def _handle_jobs_list(settings: AppSettings, args: argparse.Namespace) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Jobs list FAILED: {exc}")
+        return 1
+
+    try:
+        rows = list_jobs(
+            factory,
+            active_only=not args.all,
+            triage_status=args.status,
+            limit=args.limit,
+        )
+    finally:
+        engine.dispose()
+
+    if not rows:
+        print("No matching jobs found.")
+        return 0
+
+    for job in rows:
+        dup_note = (
+            f" [possible_dup:#{job.possible_duplicate_of_id}]"
+            if job.possible_duplicate_of_id is not None
+            else ""
+        )
+        loc = job.location or "unspecified"
+        print(
+            f"#{job.id} [{job.triage_status}] {job.title} @ {job.company} "
+            f"({loc}, {job.remote_type}, active={job.active}){dup_note}"
+        )
+    return 0
+
+
+def _handle_jobs_triage(settings: AppSettings, job_id: int, status: str) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Triage FAILED: {exc}")
+        return 1
+
+    try:
+        job = set_job_triage(factory, job_id, status)  # type: ignore[arg-type]
+    except LookupError as exc:
+        print(f"Triage FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+    print(f"Job #{job.id} triage updated to {job.triage_status} (preparation only, not applied).")
+    return 0
+
+
+def _handle_rank(settings: AppSettings, args: argparse.Namespace) -> int:
+    profile_path = args.profile.resolve() if args.profile is not None else settings.profile_path
+    scoring_path = (
+        args.scoring.resolve()
+        if args.scoring is not None
+        else (settings.config_dir / "scoring.yaml")
+    )
+    if profile_path is None:
+        print("Rank FAILED: profile_path is not configured.")
+        return 1
+
+    validation = validate_profile_file(profile_path, resumes_dir=settings.resumes_dir)
+    if not validation.valid or validation.profile is None:
+        for err in validation.errors:
+            print(f"ERROR: {err}")
+        print("Rank FAILED: invalid profile.")
+        return 1
+
+    if not scoring_path.is_file():
+        print(f"Rank FAILED: scoring config not found at {scoring_path}")
+        return 1
+    scoring_cfg = load_scoring_config(scoring_path)
+
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Rank FAILED: {exc}")
+        return 1
+
+    try:
+        ranked = rank_active_jobs(
+            factory,
+            validation.profile,
+            scoring_cfg,
+            use_cache=not args.no_cache,
+        )
+    finally:
+        engine.dispose()
+
+    if not ranked:
+        print("No active jobs to rank.")
+        return 0
+
+    for item in ranked:
+        v = item.verdict
+        resume_txt = v.recommended_resume_id or "manual_select"
+        cache_txt = "cached" if item.cache_hit else "fresh"
+        print(
+            f"#{item.job_id} [{v.eligibility}] score={v.score} ({cache_txt}) "
+            f"{item.title} @ {item.company} | resume={resume_txt} | {v.rationale}"
+        )
+    return 0
+
+
+def _handle_applications_record(
+    settings: AppSettings,
+    args: argparse.Namespace,
+    prompt_fn: Callable[[str], str] = input,
+) -> int:
+    confirmed = bool(args.confirm)
+    if not confirmed:
+        answer = prompt_fn(
+            f"Confirm you personally submitted job #{args.job_id} on the employer portal [yes/no]: "
+        )
+        confirmed = answer.strip().lower() in {"y", "yes"}
+    if not confirmed:
+        print("Application NOT recorded: explicit confirmation required.")
+        return 1
+
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Record FAILED: {exc}")
+        return 1
+
+    try:
+        resume_id: int | None = args.resume_id
+        if resume_id is None and args.resume_label and args.resume_version:
+            with factory() as session:
+                resume_row = session.scalar(
+                    select(Resume).where(
+                        Resume.label == args.resume_label,
+                        Resume.version == args.resume_version,
+                    )
+                )
+                if resume_row is None:
+                    print(
+                        f"Record FAILED: resume {args.resume_label} {args.resume_version} "
+                        "not found in database."
+                    )
+                    return 1
+                resume_id = resume_row.id
+
+        submitted_at = datetime.now(UTC) if args.submitted_now else None
+        result = record_manual_application(
+            factory,
+            job_id=args.job_id,
+            confirmed=True,
+            submitted_resume_id=resume_id,
+            submitted_at=submitted_at,
+            allow_reapply=bool(args.confirm_reapply),
+        )
+    except (DuplicateApplicationError, LookupError, ValueError) as exc:
+        print(f"Record FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+    for warning in result.warnings:
+        print(f"WARNING: {warning}")
+    print(
+        f"Recorded application #{result.application_id} for job #{result.job_id}: "
+        f"status={result.recruitment_status}, resume_id={result.submitted_resume_id}"
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the CLI argument parser."""
+    parser = argparse.ArgumentParser(prog="app.cli", description="Local-First HITL Job Engine CLI")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    profile_parser = subparsers.add_parser("profile", help="Manage and validate candidate profile")
+    profile_sub = profile_parser.add_subparsers(dest="profile_command", required=True)
+    validate_parser = profile_sub.add_parser("validate", help="Validate profile JSON and resumes")
+    validate_parser.add_argument("--path", type=Path, default=None)
+
+    backup_parser = subparsers.add_parser(
+        "backup", help="Create a verified local SQLite/config backup"
+    )
+    backup_parser.add_argument("--include-resumes", action="store_true")
+    backup_parser.add_argument("--no-verify", action="store_true")
+
+    discover_parser = subparsers.add_parser("discover", help="Fetch enabled ATS targets")
+    discover_parser.add_argument("--targets", type=Path, default=None)
+    discover_parser.add_argument("--dry-run", action="store_true")
+
+    import_parser = subparsers.add_parser("import-job", help="Import a job by HTTPS URL or JD text")
+    import_parser.add_argument("--company", required=True)
+    import_parser.add_argument("--title", default=None)
+    import_parser.add_argument("--url", default=None)
+    import_parser.add_argument("--jd-text", default=None)
+    import_parser.add_argument("--jd-file", type=Path, default=None)
+    import_parser.add_argument("--location", default=None)
+
+    rank_parser = subparsers.add_parser("rank", help="Deterministically rank active jobs")
+    rank_parser.add_argument("--profile", type=Path, default=None)
+    rank_parser.add_argument("--scoring", type=Path, default=None)
+    rank_parser.add_argument("--no-cache", action="store_true")
+
+    jobs_parser = subparsers.add_parser("jobs", help="Inspect and triage discovered jobs")
+    jobs_sub = jobs_parser.add_subparsers(dest="jobs_command", required=True)
+    list_parser = jobs_sub.add_parser("list", help="List persisted jobs")
+    list_parser.add_argument("--all", action="store_true", help="Include inactive jobs")
+    list_parser.add_argument(
+        "--status",
+        choices=["NEW", "SHORTLISTED", "SKIPPED", "ARCHIVED"],
+        default=None,
+    )
+    list_parser.add_argument("--limit", type=int, default=50)
+
+    shortlist_parser = jobs_sub.add_parser("shortlist", help="Shortlist a job for preparation")
+    shortlist_parser.add_argument("job_id", type=int)
+
+    skip_parser = jobs_sub.add_parser("skip", help="Mark a job SKIPPED")
+    skip_parser.add_argument("job_id", type=int)
+
+    apps_parser = subparsers.add_parser("applications", help="Track confirmed applications")
+    apps_sub = apps_parser.add_subparsers(dest="applications_command", required=True)
+    record_parser = apps_sub.add_parser(
+        "record", help="Record a human-confirmed submitted application"
+    )
+    record_parser.add_argument("job_id", type=int)
+    record_parser.add_argument("--resume-id", type=int, default=None)
+    record_parser.add_argument("--resume-label", default=None)
+    record_parser.add_argument("--resume-version", default=None)
+    record_parser.add_argument("--confirm", action="store_true")
+    record_parser.add_argument("--confirm-reapply", action="store_true")
+    record_parser.add_argument("--submitted-now", action="store_true")
+
+    return parser
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    settings: AppSettings | None = None,
+    prompt_fn: Callable[[str], str] = input,
+) -> int:
+    """CLI entrypoint returning process exit status."""
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    active_settings = settings or load_settings()
+
+    if args.command == "profile" and args.profile_command == "validate":
+        return _handle_profile_validate(active_settings, args.path)
+    if args.command == "backup":
+        return _handle_backup(
+            active_settings,
+            include_resumes=bool(args.include_resumes),
+            verify_restore=not bool(args.no_verify),
+        )
+    if args.command == "discover":
+        return _handle_discover(active_settings, args.targets, dry_run=bool(args.dry_run))
+    if args.command == "import-job":
+        return _handle_import_job(active_settings, args)
+    if args.command == "rank":
+        return _handle_rank(active_settings, args)
+    if args.command == "jobs":
+        if args.jobs_command == "list":
+            return _handle_jobs_list(active_settings, args)
+        if args.jobs_command == "shortlist":
+            return _handle_jobs_triage(active_settings, args.job_id, "SHORTLISTED")
+        if args.jobs_command == "skip":
+            return _handle_jobs_triage(active_settings, args.job_id, "SKIPPED")
+    if args.command == "applications" and args.applications_command == "record":
+        return _handle_applications_record(active_settings, args, prompt_fn=prompt_fn)
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
