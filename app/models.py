@@ -42,6 +42,10 @@ class Resume(Base):
     local_path: Mapped[str] = mapped_column(Text, nullable=False)
     skill_tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    source_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("profile_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    evidence_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -310,6 +314,72 @@ class RelevanceResult(Base):
     relevance: Mapped[str] = mapped_column(String(32), nullable=False)
     role_family: Mapped[str | None] = mapped_column(String(100), nullable=True)
     evidence_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class ProfileSource(Base):
+    """Imported candidate source material (resume, transcript, portfolio, GitHub, coursework)."""
+
+    __tablename__ = "profile_sources"
+    __table_args__ = (
+        UniqueConstraint("source_type", "label", "version", name="uq_profile_sources_label_ver"),
+        Index("ix_profile_sources_type_status", "source_type", "import_status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str] = mapped_column(String(200), nullable=False)
+    local_reference: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    import_status: Mapped[str] = mapped_column(String(32), nullable=False, default="parsed")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+    evidence_items: Mapped[list[ProfileEvidence]] = relationship(
+        back_populates="source", cascade="all, delete-orphan"
+    )
+
+
+class ProfileEvidence(Base):
+    """Traceable candidate claim extracted from a profile_source with verification status."""
+
+    __tablename__ = "profile_evidence"
+    __table_args__ = (
+        Index("ix_profile_evidence_status", "verification_status"),
+        Index("ix_profile_evidence_type_value", "fact_type", "fact_value"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("profile_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    fact_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    fact_value: Mapped[str] = mapped_column(String(300), nullable=False)
+    context: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
+    locator: Mapped[str] = mapped_column(String(200), nullable=False)
+    excerpt: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    verification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="proposed")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+    source: Mapped[ProfileSource] = relationship(back_populates="evidence_items")
+
+
+class ProfileVersion(Base):
+    """Immutable snapshot of verified candidate profile evidence and preferences."""
+
+    __tablename__ = "profile_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    snapshot_json: Mapped[str] = mapped_column(Text, nullable=False)
+    preferences_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )

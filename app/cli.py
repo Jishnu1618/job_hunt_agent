@@ -23,6 +23,14 @@ from app.discovery.search import RefinementBudget, run_bounded_discovery
 from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
 from app.models import Resume
 from app.profile import validate_profile_file
+from app.profile.ingestion import SourceType
+from app.profile.review import (
+    build_verified_profile_snapshot,
+    delete_profile_source,
+    import_profile_source,
+    list_profile_evidence,
+    review_evidence,
+)
 from app.ranking import load_scoring_config
 from app.schemas import SourcesFileConfig
 from app.settings import AppSettings, load_settings
@@ -145,6 +153,117 @@ def _handle_profile_validate(settings: AppSettings, override_path: Path | None) 
         f"projects={len(profile.projects)}, "
         f"resumes={len(profile.resumes)}, "
         f"warnings={len(result.warnings)}"
+    )
+    return 0
+
+
+def _handle_profile_import(settings: AppSettings, args: argparse.Namespace) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Profile import FAILED: {exc}")
+        return 1
+
+    local_path = Path(args.path).resolve() if args.path is not None else None
+    label = args.label or (local_path.stem if local_path is not None else args.type)
+    source_type: SourceType = args.type
+    try:
+        res = import_profile_source(
+            factory,
+            source_type=source_type,
+            label=label,
+            local_path=local_path,
+            url=args.url,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Profile import FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+    if res.warning:
+        print(f"WARNING: {res.warning}")
+    print(
+        f"Imported source #{res.source_id} ({res.source_type}:{res.label} v{res.version}): "
+        f"status={res.import_status}, reused={res.reused_unchanged}, "
+        f"proposed={res.proposed_count}, conflicts={res.conflicting_count}"
+    )
+    return 0
+
+
+def _handle_profile_review(settings: AppSettings, args: argparse.Namespace) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Profile review FAILED: {exc}")
+        return 1
+
+    try:
+        if args.approve or args.reject or args.resolve_conflict:
+            res = review_evidence(
+                factory,
+                approve_ids=args.approve,
+                reject_ids=args.reject,
+                resolve_conflict_keep_id=args.resolve_conflict,
+            )
+            print(f"Review updated: approved={res['approved']}, rejected={res['rejected']}")
+            return 0
+
+        items = list_profile_evidence(factory, verification_status=args.status)
+        if not items:
+            print("No profile evidence items match filter.")
+            return 0
+        for ev in items:
+            print(
+                f"#{ev.id} [{ev.verification_status}] {ev.fact_type}={ev.fact_value} "
+                f"(context={ev.context}, source=#{ev.source_id}, locator={ev.locator})"
+            )
+        return 0
+    except (LookupError, ValueError) as exc:
+        print(f"Profile review FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+
+def _handle_profile_snapshot(settings: AppSettings) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Profile snapshot FAILED: {exc}")
+        return 1
+
+    try:
+        snap = build_verified_profile_snapshot(factory)
+    finally:
+        engine.dispose()
+
+    print(
+        f"Snapshot v{snap.version_number}: verified_skills={len(snap.master_verified_skills)}, "
+        f"projects={len(snap.projects)}, experience={len(snap.experience)}, "
+        f"coursework={len(snap.coursework)}, resumes={len(snap.resume_coverage)}"
+    )
+    return 0
+
+
+def _handle_profile_delete(settings: AppSettings, source_id: int) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Profile delete FAILED: {exc}")
+        return 1
+
+    try:
+        res = delete_profile_source(factory, source_id)
+    except LookupError as exc:
+        print(f"Profile delete FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+    print(
+        f"Deleted source #{res['source_id']}: stale_claims={res['stale_claims']}, "
+        f"invalidated_scores={res['invalidated_scores']}"
     )
     return 0
 
@@ -534,6 +653,32 @@ def build_parser() -> argparse.ArgumentParser:
     validate_parser = profile_sub.add_parser("validate", help="Validate profile JSON and resumes")
     validate_parser.add_argument("--path", type=Path, default=None)
 
+    p_import_parser = profile_sub.add_parser(
+        "import", help="Import resume/transcript/portfolio/repo"
+    )
+    p_import_parser.add_argument(
+        "--type",
+        required=True,
+        choices=["resume", "portfolio", "transcript", "github", "project", "coursework"],
+    )
+    p_import_parser.add_argument("--path", type=Path, default=None)
+    p_import_parser.add_argument("--url", default=None)
+    p_import_parser.add_argument("--label", default=None)
+
+    p_review_parser = profile_sub.add_parser("review", help="List or review extracted evidence")
+    p_review_parser.add_argument(
+        "--status",
+        choices=["proposed", "verified", "conflicting", "rejected", "stale"],
+        default=None,
+    )
+    p_review_parser.add_argument("--approve", type=int, nargs="+", default=None)
+    p_review_parser.add_argument("--reject", type=int, nargs="+", default=None)
+    p_review_parser.add_argument("--resolve-conflict", type=int, default=None)
+
+    profile_sub.add_parser("snapshot", help="Build immutable snapshot of verified evidence")
+    p_del_parser = profile_sub.add_parser("delete", help="Delete source and invalidate scores")
+    p_del_parser.add_argument("source_id", type=int)
+
     backup_parser = subparsers.add_parser(
         "backup", help="Create a verified local SQLite/config backup"
     )
@@ -620,8 +765,17 @@ def main(
         return _handle_health(active_settings)
     if args.command == "sources" and args.sources_command == "list":
         return _handle_sources_list(active_settings, args.path)
-    if args.command == "profile" and args.profile_command == "validate":
-        return _handle_profile_validate(active_settings, args.path)
+    if args.command == "profile":
+        if args.profile_command == "validate":
+            return _handle_profile_validate(active_settings, args.path)
+        if args.profile_command == "import":
+            return _handle_profile_import(active_settings, args)
+        if args.profile_command == "review":
+            return _handle_profile_review(active_settings, args)
+        if args.profile_command == "snapshot":
+            return _handle_profile_snapshot(active_settings)
+        if args.profile_command == "delete":
+            return _handle_profile_delete(active_settings, args.source_id)
     if args.command == "backup":
         return _handle_backup(
             active_settings,

@@ -19,6 +19,9 @@ uv sync --locked
 uv run python -m app.cli init
 uv run python -m app.cli health
 uv run python -m app.cli sources list --path config/sources.example.yaml
+uv run python -m app.cli profile import --type resume --path <local-pdf-or-txt> --label backend
+uv run python -m app.cli profile review --status proposed
+uv run python -m app.cli profile snapshot
 uv run python -m app.cli profile validate --path config/profile.example.json
 uv run python -m app.cli backup
 uv run pytest -q
@@ -34,4 +37,7 @@ uv run ruff format --check .
 
 ## Current Milestone Status
 
-**M0 (Foundation & Feasibility)** is complete and verified (`init`, `health`, `sources list`, unified `app/llm/` contracts & privacy policy, redacted logging, synthetic fixtures, `playwright` + `keyring` locked dependencies, and local Playwright HTML fixture test). See [docs/PROGRESS.md](docs/PROGRESS.md) for existing reusable modules from earlier drafts and the **M1–M6** roadmap.
+- **M0 (Foundation & Feasibility):** Complete (`init`, `health`, `sources list`, unified `app/llm/` contracts & privacy policy, redacted logging, synthetic fixtures, `playwright` + `keyring`, and local Playwright HTML fixture test).
+- **M1 (Candidate Profile Ingestion & Review):** Complete (`profile_sources` / `profile_evidence` / `profile_versions` migration `0007`, `pypdf` / `python-docx` / TXT / Markdown / transcript CSV / public portfolio URL / bounded GitHub repo ingestion, scanned-PDF detection, conflict flagging, coursework vs. employment isolation, independent per-resume coverage, and `profile import|review|snapshot|delete` CLI).
+
+See [docs/PROGRESS.md](docs/PROGRESS.md) for the **M2–M6** roadmap.
