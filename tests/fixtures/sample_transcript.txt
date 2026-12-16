@@ -1,0 +1,7 @@
+ACADEMIC TRANSCRIPT (SYNTHETIC FIXTURE)
+Institution: Example Institute of Technology
+Degree: B.Tech Computer Science (In Progress, Expected Graduation: 2027)
+Completed Coursework:
+- CS301 Database Systems (Grade: A)
+- CS302 Operating Systems (Grade: A-)
+- CS305 Machine Learning Foundations (Grade: B+)

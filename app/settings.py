@@ -58,6 +58,7 @@ class AppSettings(BaseSettings):
 
     profile_path: Path | None = None
     targets_path: Path | None = None
+    sources_path: Path | None = None
     qa_bank_path: Path | None = None
     kill_switch_path: Path | None = None
 
@@ -141,6 +142,11 @@ class AppSettings(BaseSettings):
             if self.targets_path is None
             else _resolve_safe_path(self.targets_path, resolved_base, "targets_path")
         )
+        resolved_sources = (
+            resolved_config / "sources.yaml"
+            if self.sources_path is None
+            else _resolve_safe_path(self.sources_path, resolved_base, "sources_path")
+        )
         resolved_qa_bank = (
             resolved_config / "qa_bank.json"
             if self.qa_bank_path is None
@@ -154,6 +160,7 @@ class AppSettings(BaseSettings):
 
         _assert_within_directory(resolved_profile, resolved_config, "profile_path", "config_dir")
         _assert_within_directory(resolved_targets, resolved_config, "targets_path", "config_dir")
+        _assert_within_directory(resolved_sources, resolved_config, "sources_path", "config_dir")
         _assert_within_directory(resolved_qa_bank, resolved_config, "qa_bank_path", "config_dir")
         _assert_within_directory(
             resolved_kill_switch, resolved_config, "kill_switch_path", "config_dir"
@@ -173,6 +180,7 @@ class AppSettings(BaseSettings):
         object.__setattr__(self, "logs_dir", resolved_logs)
         object.__setattr__(self, "profile_path", resolved_profile)
         object.__setattr__(self, "targets_path", resolved_targets)
+        object.__setattr__(self, "sources_path", resolved_sources)
         object.__setattr__(self, "qa_bank_path", resolved_qa_bank)
         object.__setattr__(self, "kill_switch_path", resolved_kill_switch)
         return self

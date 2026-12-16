@@ -1,0 +1,65 @@
+{
+  "profile_version": "p1",
+  "education": [
+    {
+      "degree": "B.Tech in Computer Science",
+      "institution": "Example Institute of Technology",
+      "graduation_year": 2027,
+      "status": "in_progress",
+      "evidence_ids": ["e1"]
+    }
+  ],
+  "skills": [
+    {
+      "name": "Python",
+      "contexts": ["internship", "project"],
+      "evidence_ids": ["e2", "e3"],
+      "status": "verified"
+    },
+    {
+      "name": "FastAPI",
+      "contexts": ["project"],
+      "evidence_ids": ["e3"],
+      "status": "verified"
+    },
+    {
+      "name": "PostgreSQL",
+      "contexts": ["coursework", "project"],
+      "evidence_ids": ["e3", "e4"],
+      "status": "verified"
+    },
+    {
+      "name": "Docker",
+      "contexts": ["self_study"],
+      "evidence_ids": ["e5"],
+      "status": "proposed"
+    }
+  ],
+  "projects": [
+    {
+      "id": "proj1",
+      "name": "Example REST API",
+      "skills": ["Python", "FastAPI", "PostgreSQL"],
+      "evidence_ids": ["e3"],
+      "status": "verified"
+    }
+  ],
+  "coursework": [
+    {
+      "name": "Database Systems",
+      "status": "completed",
+      "evidence_ids": ["e4"]
+    },
+    {
+      "name": "Operating Systems",
+      "status": "completed",
+      "evidence_ids": ["e4"]
+    }
+  ],
+  "preferences": {
+    "roles": ["backend", "software engineering", "AI engineering", "data science"],
+    "locations": ["Bengaluru", "Kolkata", "Remote"],
+    "experience_level": "early_career"
+  },
+  "resume_ids": ["resume_backend_v1", "resume_ai_v1"]
+}

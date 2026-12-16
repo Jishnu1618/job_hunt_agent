@@ -34,6 +34,7 @@ resumes/
 # Private local configuration (keep *.example.* tracked)
 config/profile.json
 config/targets.yaml
+config/sources.yaml
 config/qa_bank.json
 config/kill_switch.flag
 

@@ -1,0 +1,40 @@
+# config/sources.example.yaml — placeholders; real sources configured locally
+sources:
+  - id: aggregator_1
+    name: Owner-selected aggregator
+    kind: aggregator
+    priority: 1
+    start_url: https://example.com/jobs
+    allowed_hosts:
+      - example.com
+    access_mode: browser
+    access_status: pending_review
+    enabled: false
+  - id: company_1
+    name: Owner-selected employer
+    kind: company_portal
+    priority: 2
+    start_url: https://careers.example.org/jobs
+    allowed_hosts:
+      - careers.example.org
+    access_mode: browser
+    access_status: pending_review
+    enabled: false
+  - id: hiring_posts
+    name: LinkedIn hiring posts
+    kind: hiring_post
+    priority: 3
+    access_mode: manual_import
+    access_status: approved
+    enabled: true
+
+limits:
+  total_run_seconds: 1800
+  per_source_seconds: 300
+  per_source_actions: 40
+  per_source_pages: 10
+  per_source_detail_reads: 25
+  per_source_llm_calls: 20
+  total_llm_calls: 60
+  max_retries: 1
+  max_parallel_sources: 1

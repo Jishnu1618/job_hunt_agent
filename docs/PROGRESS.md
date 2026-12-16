@@ -1,73 +1,51 @@
 # Development progress
 
-Authoritative baseline: v3.1 (`AGENTS (1).md` + `MASTER_SPEC_V3 (1).md`)
-Current phase: 2 — Detailed JD analysis, ranking and usable MVP (finalizing v3.1 runtime LLM/Ollama provider connector)
-Status: Phases 0, 1A, 1B, 1C, and 1D complete (fixture-verified); Phase 2 core & screening reuse complete; Phase 3 backend & core React views complete.
+Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
+Current milestone: **M1 — Candidate profile ingestion and evidence verification** (M0 Complete)
+Status: M0 gate passed; ready to start M1 Task 1
 
-## Phase 0 — Foundation (Complete)
-- [x] Initialize project and lockfile
-- [x] Add safe settings and sample config
-- [x] Add database and initial migration
-- [x] Add profile validation
-- [x] Verify backup/restore
+## Milestones
+- [x] **M0 — Foundation and feasibility**
+  - [x] Inspect repo, resolve conflicting older specs in favor of `JOB_DISCOVERY_RANKING_SPEC.md`
+  - [x] Typed `sources.example.yaml` + `SourcesFileConfig` / `DiscoveryLimitsConfig` + `sources_path` setting
+  - [x] `init` and `health` and `sources list` CLI commands
+  - [x] Unified `app/llm/` provider contracts (`PUBLIC` / `SANITIZED` / `PRIVATE`), `FakeLLMProvider`, `OllamaProvider`, `GroqProvider`, `OpenRouterProvider`, `keyring` lookup, and `app/logging_utils.py` redaction
+  - [x] Synthetic M0 candidate profile + resume/transcript/portfolio fixtures
+  - [x] Locked `playwright` + `keyring` dependencies and local `127.0.0.1` Playwright fixture verification
+- [ ] **M1 — Candidate profile ingestion and evidence verification**
+  - [ ] M1.1: `profile_sources` & `profile_evidence` & `profile_versions` schema + Alembic migration + PDF/TXT/MD local ingestion (`pypdf`)
+  - [ ] M1.2: Evidence review, conflict/unverified tracking, resume-specific vs master-profile index, `profile import` / `profile review` CLI
+  - [ ] M1.3: Transcript, DOCX, public portfolio URL, and bounded GitHub public repo ingestion (skipping secrets/never executing repo code)
+- [ ] **M2 — LLM-powered discovery from one aggregator**
+  - [ ] Playwright bounded observation, ephemeral element IDs, typed action dispatcher, SSRF/host policy, cancellation & budgets
+  - [ ] LLM observe/reason/act/extract loop on synthetic fixture + one owner-approved aggregator
+- [ ] **M3 — Multi-source aggregation and manual intake**
+- [ ] **M4 — JD intelligence, ranking and resume recommendation**
+- [ ] **M5 — Local dashboard**
+- [ ] **M6 — Reliability, testing and optimization**
 
-## Phase 1A — Source integration and manual import (Complete — fixture-verified)
-- [x] Normalized job schema, explicit `AdapterCapabilities`, and Greenhouse fixtures/adapter
-- [x] Discovery DB schema, dedup, and upsert
-- [x] Lever and Ashby adapters
-- [x] Manual URL and pasted-JD import
-- [x] Discovery and job list CLI with board-only coverage reporting
+## Existing Reusable Modules vs. Conflicts Resolved
+- Preserved working foundation/discovery/ranking/API/UI modules from earlier v3.0/v3.1 iterations (`app/db.py`, `app/backup.py`, `app/discovery/*`, `app/ranking.py`, `app/tracking.py`, `app/api.py`, `frontend/`).
+- Resolved conflicts per `JOB_DISCOVERY_RANKING_SPEC.md`:
+  - Form-filling automation (`Phase 4A–4C` in older specs) and Gmail tracking (`inbox.py`) are out of scope for this standalone discovery/aggregation/ranking release (kept harmlessly intact in tests, not exposed as discovery features).
+  - Primary discovery shifts to one bounded LLM-directed Playwright agent (`M2–M3`) with `sources.yaml` budgets, while preserving existing ATS feed adapters as optional optimizations.
+  - Candidate profile expands in `M1` to multi-source evidence (`profile_sources`, `profile_evidence`, `profile_versions`) and M4 expands ranking to lower/upper score bounds (`fit_lower`, `fit_upper`, `evidence_coverage`).
 
-## Phase 1B — Search planner (Complete)
-- [x] Typed search profile and proposal schema, manual/template fallback, and validation
-- [x] Local or opt-in sanitized LLM planner behind fake provider first + caching
-- [x] Source-aware execution via existing adapters
+## Architectural Decisions
+- Kept `BaseSettings` `base_dir` override support for deterministic `tmp_path` testing while documenting `%LOCALAPPDATA%\JobIntelligence\data` in `.env.example` and `README.md`.
+- Implemented `app/llm/contracts.py` (`PUBLIC` / `SANITIZED` / `PRIVATE`) with explicit `PrivacyPolicyError` and `ProviderUnavailableError` so private data cannot leak to cloud providers and missing/disabled providers fail clearly.
+- Added `playwright` (`1.66.0`) and `keyring` (`25.7.0`) to `pyproject.toml` / `uv.lock`; verified Playwright against an isolated `tmp_path` profile on a local `127.0.0.1` HTML fixture using installed Edge/Chrome fallback when Playwright Chromium binaries are not separately downloaded.
 
-## Phase 1C — Semantic relevance screening (Complete)
-- [x] Batched structured relevance classification, evidence verification, and conservative blockers
-- [x] Persist `relevance_results` states, uncertain/unscreened backlog, and cache
-- [x] Coverage summary and CLI filters; reuse public facts in Phase 2
+## Test Results
+- `uv lock` & `uv sync --locked` — passed (`47` packages, including `playwright==1.66.0` and `keyring==25.7.0`).
+- `uv run pytest -q` — passed (`94 passed`, including local `127.0.0.1` Playwright fixture test).
+- `uv run ruff check .` — passed (`All checks passed!`).
+- `uv run ruff format --check .` — passed (`67 files already formatted`).
 
-## Phase 1D — Bounded refinement (Complete — optional loop)
-- [x] Per-run history, budgets, and stop conditions (max 3 rounds)
-- [x] Validated second-pass proposal and stop tests
+## Known Issues & External Blockers
+- Live Ollama, Groq, and OpenRouter endpoints are unverified live until the owner enables them and configures local Ollama / `keyring` API keys.
+- Live aggregator URLs and company career portals (`config/sources.yaml`) require owner-supplied URLs and explicit access approval.
+- Dedicated Playwright Chromium binary (`uv run playwright install chromium`) is not pre-downloaded; local fixture verification succeeded via installed Windows browser channel (`msedge`/`chrome`).
 
-## Phase 2 — Detailed JD analysis, ranking and usable MVP
-- [x] Skill aliases, eligibility blockers, and deterministic rubric
-- [x] Resume comparison and ranking explanation
-- [x] Score cache, triage, and manual application tracking CLI
-- [x] Optional public-only JD extractor with privacy routing
-- [x] Reuse Phase 1C verified screening facts in `rank_active_jobs`
-- [ ] Wire optional runtime Ollama/Groq/OpenRouter provider adapter into `rank` / `discover` / `screen` with degraded-mode status banner
-
-## Phase 3 — Tracking, Gmail and minimal dashboard
-- [x] Extended events, tasks, follow-up flags, and manual status transitions
-- [x] Mocked Gmail read-only parser, matcher, and inbox review queue
-- [x] Local FastAPI endpoints with auth, Host/Origin, and CSRF protection
-- [x] React core views (Today, Jobs, Applications, Inbox review)
-- [ ] Optional local Ollama email extraction, live Gmail OAuth consent, and v3.1 relevance/coverage filters in API/UI
-
-## Phases 4A–4C, 5, 6 — Pending
-- [ ] Phase 4A: Safe deterministic HITL assistance
-- [ ] Phase 4B: Dynamic LLM field mapping
-- [ ] Phase 4C: Grounded screening drafts
-- [ ] Phase 5: Profile, outreach and analytics
-- [ ] Phase 6: Scheduling and release hardening
-
-## Last completed task
-- Change: Implemented Phase 1B (`app/discovery/planner.py`), Phase 1C (`app/discovery/relevance.py`, `RelevanceResult` in `app/models.py`, migration `0006_relevance_results`, Phase 2 screening-fact reuse in `app/tracking.py`, `screen` and `jobs list --relevance` in `app/cli.py`), and Phase 1D (`app/discovery/search.py`, `discover --refine` in `app/cli.py`), plus unit tests (`tests/unit/test_planner.py`, `tests/unit/test_relevance.py`, `tests/unit/test_search_refinement.py`). Fixed word-boundary matching for `role_families` in `classify_job_rules`.
-- Tests actually run:
-  - `uv run pytest -q`
-  - `uv run ruff check .`
-  - `uv run ruff format --check .`
-- Results:
-  - `uv run pytest -q`: `85 passed`.
-  - `uv run ruff check .`: all checks passed.
-  - `uv run ruff format --check .`: 58 files formatted cleanly.
-- Decisions/assumptions:
-  - Search plan cache is stored atomically in `data_dir/search_plan_cache.json` keyed by sanitized profile + enabled target IDs + prompt version.
-  - Relevance screening enforces word-boundary matching on both skill names and role-family tokens, verifies LLM evidence snippets verbatim against source JD text, degrades invalid/partial items to `uncertain`, and preserves unscreened jobs as `not_screened` on budget exhaustion.
-  - Bounded refinement checks kill switch before rounds/actions, caps rounds at 3, and never refetches already-polled board-only feeds (`search_query=False`).
-- Known issues / blocked integrations:
-  - Live runtime LLM providers (Ollama loopback `127.0.0.1:11434`, opt-in Groq/OpenRouter via `keyring`), live `config/targets.yaml` boards, and live Gmail OAuth consent require owner configuration/credentials.
-- Next task: Phase 2 runtime LLM provider connector (`Ollama` + opt-in `Groq`/`OpenRouter` HTTP clients using `keyring`, transparent degraded rules-only indicator) and Phase 3 v3.1 `relevance`/coverage UI filters.
+## Exact Next Implementation Task
+- **M1, Task 1:** Add `profile_sources`, `profile_evidence`, and `profile_versions` tables (Alembic migration `0007_profile_evidence.py`) and local PDF/TXT/Markdown ingestion (`pypdf`) with content hashing and source locators in `app/profile/` (preserving existing `app/profile.py` compatibility).

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from alembic import command
@@ -26,7 +26,7 @@ class _MockProvider:
             RawGmailMessage(
                 gmail_message_id="api-msg-1",
                 thread_id="thr-api-1",
-                received_at=datetime(2026, 12, 16, 4, 0, tzinfo=UTC),
+                received_at=datetime.now(UTC) + timedelta(minutes=1),
                 sender="talent@example.invalid",
                 subject="Online Assessment Invite - Backend Intern at Acme Labs",
                 body_text="Please complete your coding assessment by 2026-12-20 18:00 IST.",

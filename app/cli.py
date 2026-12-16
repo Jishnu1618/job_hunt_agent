@@ -7,10 +7,15 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+import yaml
+from alembic import command
+from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import select
 
 from app.backup import create_backup
-from app.db import create_session_factory, create_sqlite_engine
+from app.db import create_session_factory, create_sqlite_engine, sqlite_url_for_path
 from app.discovery.manual import UnsafeUrlError
 from app.discovery.planner import get_or_build_search_plan, preview_search_profile_payload
 from app.discovery.relevance import screen_active_jobs
@@ -19,6 +24,7 @@ from app.discovery.service import import_manual_job, list_jobs, load_targets_con
 from app.models import Resume
 from app.profile import validate_profile_file
 from app.ranking import load_scoring_config
+from app.schemas import SourcesFileConfig
 from app.settings import AppSettings, load_settings
 from app.tracking import (
     DuplicateApplicationError,
@@ -26,6 +32,81 @@ from app.tracking import (
     record_manual_application,
     set_job_triage,
 )
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _alembic_config_for(db_path: Path) -> Config:
+    cfg = Config(str(_REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(_REPO_ROOT / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", sqlite_url_for_path(db_path))
+    return cfg
+
+
+def _handle_init(settings: AppSettings) -> int:
+    if settings.db_path is None:
+        print("Init FAILED: db_path is not configured.")
+        return 1
+    settings.ensure_runtime_directories()
+    command.upgrade(_alembic_config_for(settings.db_path), "head")
+    print(f"Initialized local workspace and database schema at {settings.db_path.name}.")
+    return 0
+
+
+def _handle_health(settings: AppSettings) -> int:
+    if settings.db_path is None:
+        print("Health FAIL: db_path is not configured.")
+        return 1
+
+    db_exists = settings.db_path.is_file()
+    current_rev: str | None = None
+    head_rev: str | None = None
+    if db_exists:
+        cfg = _alembic_config_for(settings.db_path)
+        head_rev = ScriptDirectory.from_config(cfg).get_current_head()
+        engine = create_sqlite_engine(settings.db_path)
+        try:
+            with engine.connect() as conn:
+                current_rev = MigrationContext.configure(conn).get_current_revision()
+        finally:
+            engine.dispose()
+
+    profile_ok = bool(settings.profile_path is not None and settings.profile_path.is_file())
+    sources_ok = bool(settings.sources_path is not None and settings.sources_path.is_file())
+    scoring_ok = (settings.config_dir / "scoring.yaml").is_file()
+    summary = settings.safe_summary()
+
+    print(
+        f"Health status: db_exists={db_exists}, schema_rev={current_rev}, "
+        f"head_rev={head_rev}, profile_present={profile_ok}, "
+        f"sources_present={sources_ok}, scoring_present={scoring_ok}, "
+        f"local_llm={summary['enable_local_llm']}, "
+        f"public_llm={summary['public_llm_provider']}"
+    )
+    if not db_exists or (head_rev is not None and current_rev != head_rev):
+        print("Health FAIL: database is not initialized or migrations are pending. Run 'init'.")
+        return 1
+    return 0
+
+
+def _handle_sources_list(settings: AppSettings, override_path: Path | None) -> int:
+    target = override_path.resolve() if override_path is not None else settings.sources_path
+    if target is None or not target.is_file():
+        print(f"No sources config found at {target}.")
+        return 1
+    raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    cfg = SourcesFileConfig.model_validate(raw)
+    for src in cfg.sources:
+        print(
+            f"- {src.id} [P{src.priority}, {src.kind}, mode={src.access_mode}, "
+            f"status={src.access_status}, enabled={src.enabled}] {src.name}"
+        )
+    print(
+        f"Limits: total_run_seconds={cfg.limits.total_run_seconds}, "
+        f"total_llm_calls={cfg.limits.total_llm_calls}, "
+        f"per_source_actions={cfg.limits.per_source_actions}"
+    )
+    return 0
 
 
 def _session_factory_for(settings: AppSettings):
@@ -440,6 +521,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="app.cli", description="Local-First HITL Job Engine CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    subparsers.add_parser("init", help="Initialize local directories and database migrations")
+    subparsers.add_parser("health", help="Check local database, configs, and provider readiness")
+
+    sources_parser = subparsers.add_parser("sources", help="Inspect configured discovery sources")
+    sources_sub = sources_parser.add_subparsers(dest="sources_command", required=True)
+    sources_list_parser = sources_sub.add_parser("list", help="List configured sources & limits")
+    sources_list_parser.add_argument("--path", type=Path, default=None)
+
     profile_parser = subparsers.add_parser("profile", help="Manage and validate candidate profile")
     profile_sub = profile_parser.add_subparsers(dest="profile_command", required=True)
     validate_parser = profile_sub.add_parser("validate", help="Validate profile JSON and resumes")
@@ -525,6 +614,12 @@ def main(
     args = parser.parse_args(list(argv) if argv is not None else None)
     active_settings = settings or load_settings()
 
+    if args.command == "init":
+        return _handle_init(active_settings)
+    if args.command == "health":
+        return _handle_health(active_settings)
+    if args.command == "sources" and args.sources_command == "list":
+        return _handle_sources_list(active_settings, args.path)
     if args.command == "profile" and args.profile_command == "validate":
         return _handle_profile_validate(active_settings, args.path)
     if args.command == "backup":

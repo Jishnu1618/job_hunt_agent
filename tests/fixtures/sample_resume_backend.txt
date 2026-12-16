@@ -1,0 +1,13 @@
+EXAMPLE CANDIDATE
+Backend & Python Developer (Synthetic Fixture)
+
+EDUCATION
+B.Tech in Computer Science, Example Institute of Technology (Expected 2027)
+
+EXPERIENCE
+Backend Engineering Intern, Sample Startup (May 2026 - Jul 2026)
+- Built REST API endpoints in Python and FastAPI backed by PostgreSQL.
+
+PROJECTS
+Example REST API
+- Implemented schema migrations, SQLite/PostgreSQL queries, and pytest suites.
