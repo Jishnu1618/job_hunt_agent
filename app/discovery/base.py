@@ -13,7 +13,7 @@ from typing import Any, Protocol
 import httpx
 from bs4 import BeautifulSoup
 
-from app.schemas import FetchResult, RemoteType, TargetConfig
+from app.schemas import AdapterCapabilities, FetchResult, RemoteType, TargetConfig
 
 DEFAULT_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -23,6 +23,8 @@ USER_AGENT = "hitl-job-engine/0.1 (local-first; read-only)"
 
 class SourceAdapter(Protocol):
     """Minimal adapter interface for public ATS job feed sources."""
+
+    capabilities: AdapterCapabilities
 
     def fetch_jobs(
         self,

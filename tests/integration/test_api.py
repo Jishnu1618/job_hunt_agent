@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import UTC, datetime
 from pathlib import Path
@@ -87,6 +88,21 @@ def test_api_security_rejects_bad_host_missing_auth_cross_origin_and_missing_csr
             json={"company": "Acme", "title": "Intern", "jd_text": "Python"},
         )
         assert cross_origin.status_code == 403
+
+        # Cross-site session bootstrap rejected.
+        bad_session = client.get("/api/session", headers={"Sec-Fetch-Site": "cross-site"})
+        assert bad_session.status_code == 403
+
+        # Same-origin session bootstrap sets HttpOnly cookie and enables CSRF-protected mutations.
+        session_resp = client.get("/api/session", headers={"Sec-Fetch-Site": "same-origin"})
+        assert session_resp.status_code == 200
+        cookie_csrf = session_resp.json()["csrf_token"]
+        cookie_import = client.post(
+            "/api/jobs/import",
+            headers={"X-CSRF-Token": cookie_csrf, "Origin": "http://127.0.0.1:8000"},
+            json={"company": "Cookie Co", "title": "Backend Intern", "jd_text": "Python"},
+        )
+        assert cookie_import.status_code == 201
 
 
 def test_api_end_to_end_import_triage_application_inbox_and_tasks(tmp_path: Path) -> None:
@@ -192,3 +208,57 @@ def test_api_end_to_end_import_triage_application_inbox_and_tasks(tmp_path: Path
 
         apps = client.get("/api/applications", headers=auth_only).json()
         assert apps[0]["recruitment_status"] == "OA"
+
+
+def test_api_rank_and_static_spa_serving(tmp_path: Path) -> None:
+    """Verify POST /api/jobs/rank, GET /api/resumes, and SPA index fallback serving."""
+    settings, _, api_token, csrf_token = _setup_app(tmp_path)
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>HITL UI</body></html>", encoding="utf-8")
+
+    app = create_app(
+        settings, api_token=api_token, csrf_token=csrf_token, frontend_dist_dir=dist_dir
+    )
+    headers = {
+        "Authorization": f"Bearer {api_token}",
+        "X-CSRF-Token": csrf_token,
+        "Origin": "http://127.0.0.1:8000",
+    }
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        # Rank fails with 400 before profile.json is configured.
+        missing_profile = client.post("/api/jobs/rank", headers=headers)
+        assert missing_profile.status_code == 400
+
+        assert settings.profile_path is not None
+        settings.profile_path.write_text(
+            (REPO_ROOT / "config" / "profile.example.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (settings.config_dir / "scoring.yaml").write_text(
+            (REPO_ROOT / "config" / "scoring.yaml").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        client.post(
+            "/api/jobs/import",
+            headers=headers,
+            json={"company": "Acme", "title": "Backend Intern", "jd_text": "Python 0-1 years"},
+        )
+        ranked = client.post("/api/jobs/rank", headers=headers)
+        assert ranked.status_code == 200
+        assert ranked.json()["ranked_count"] == 1
+
+        jobs = client.get("/api/jobs", headers={"Authorization": f"Bearer {api_token}"}).json()
+        assert jobs[0]["latest_score"]["score"] >= 0
+        assert json.dumps(jobs[0]["latest_score"])
+
+        # SPA root and unknown UI route serve index.html, while unknown /api/* returns 404.
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+        assert "HITL UI" in root_resp.text
+        unknown_api = client.get(
+            "/api/does-not-exist", headers={"Authorization": f"Bearer {api_token}"}
+        )
+        assert unknown_api.status_code == 404

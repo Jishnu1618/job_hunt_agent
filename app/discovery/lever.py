@@ -15,7 +15,13 @@ from app.discovery.base import (
     infer_remote_type,
     parse_iso_datetime,
 )
-from app.schemas import FetchResult, NormalizedJob, RemoteType, TargetConfig
+from app.schemas import AdapterCapabilities, FetchResult, NormalizedJob, RemoteType, TargetConfig
+
+LEVER_CAPABILITIES = AdapterCapabilities(
+    list_board=True,
+    search_query=False,
+    get_description=True,
+)
 
 
 def lever_board_url(board: str) -> str:
@@ -121,6 +127,7 @@ def fetch_lever_jobs(
         return FetchResult(
             provider="lever",
             board_id=target.board,
+            capabilities=LEVER_CAPABILITIES,
             jobs=[],
             complete=False,
             status_code=status_code,
@@ -133,6 +140,7 @@ def fetch_lever_jobs(
         return FetchResult(
             provider="lever",
             board_id=target.board,
+            capabilities=LEVER_CAPABILITIES,
             jobs=[],
             complete=False,
             status_code=status_code,
@@ -142,6 +150,7 @@ def fetch_lever_jobs(
     return FetchResult(
         provider="lever",
         board_id=target.board,
+        capabilities=LEVER_CAPABILITIES,
         jobs=jobs,
         complete=True,
         status_code=status_code,

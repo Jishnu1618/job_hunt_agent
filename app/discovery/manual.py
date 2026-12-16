@@ -19,7 +19,13 @@ from app.discovery.base import (
     compute_jd_hash,
     infer_remote_type,
 )
-from app.schemas import NormalizedJob
+from app.schemas import AdapterCapabilities, NormalizedJob
+
+MANUAL_CAPABILITIES = AdapterCapabilities(
+    list_board=False,
+    search_query=False,
+    get_description=True,
+)
 
 SUPPORTED_EMPLOYER_HOSTS = frozenset(
     {

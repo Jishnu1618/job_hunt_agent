@@ -108,8 +108,14 @@ def _handle_discover(settings: AppSettings, targets_path: Path | None, dry_run: 
 
     print(
         f"Discovery complete: targets={report.targets_processed}, "
-        f"dry_run={report.dry_run}, errors={len(report.errors)}"
+        f"dry_run={report.dry_run}, errors={len(report.errors)}, "
+        f"coverage={'board_only' if report.board_only_coverage else 'board_and_query'}"
     )
+    if report.board_only_coverage:
+        print(
+            "Note: Configured adapters are board-only (no query search connector); "
+            "use 'import-job' for external listings."
+        )
     for outcome in report.outcomes:
         status = "ok" if outcome.complete else f"error: {outcome.error}"
         print(

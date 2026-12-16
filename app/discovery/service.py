@@ -11,14 +11,32 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.discovery.ashby import fetch_ashby_jobs
+from app.discovery.ashby import ASHBY_CAPABILITIES, fetch_ashby_jobs
 from app.discovery.dedup import UpsertSummary, apply_fetch_result, upsert_normalized_job
-from app.discovery.greenhouse import fetch_greenhouse_jobs
-from app.discovery.lever import fetch_lever_jobs
-from app.discovery.manual import build_pasted_jd_job, import_job_from_url
+from app.discovery.greenhouse import GREENHOUSE_CAPABILITIES, fetch_greenhouse_jobs
+from app.discovery.lever import LEVER_CAPABILITIES, fetch_lever_jobs
+from app.discovery.manual import MANUAL_CAPABILITIES, build_pasted_jd_job, import_job_from_url
 from app.models import Job
-from app.schemas import FetchResult, TargetConfig, TargetsFileConfig
+from app.schemas import (
+    AdapterCapabilities,
+    FetchResult,
+    ProviderName,
+    TargetConfig,
+    TargetsFileConfig,
+)
 from app.settings import AppSettings
+
+_ADAPTER_CAPABILITIES: dict[ProviderName, AdapterCapabilities] = {
+    "greenhouse": GREENHOUSE_CAPABILITIES,
+    "lever": LEVER_CAPABILITIES,
+    "ashby": ASHBY_CAPABILITIES,
+    "manual": MANUAL_CAPABILITIES,
+}
+
+
+def get_adapter_capabilities(provider: ProviderName) -> AdapterCapabilities:
+    """Return declared retrieval capabilities for a configured source provider."""
+    return _ADAPTER_CAPABILITIES[provider]
 
 
 @dataclass(slots=True)
@@ -30,6 +48,7 @@ class TargetRunOutcome:
     company: str
     complete: bool
     fetched_count: int
+    capabilities: AdapterCapabilities | None = None
     inserted_jobs: int = 0
     updated_jobs: int = 0
     attached_sources: int = 0
@@ -43,6 +62,7 @@ class DiscoveryRunReport:
 
     targets_processed: int = 0
     dry_run: bool = False
+    board_only_coverage: bool = True
     outcomes: list[TargetRunOutcome] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -102,7 +122,14 @@ def run_discovery(
 
     config = load_targets_config(resolved_targets)
     enabled_targets = [target for target in config.targets if target.enabled]
-    report = DiscoveryRunReport(targets_processed=len(enabled_targets), dry_run=dry_run)
+    has_query_connector = any(
+        get_adapter_capabilities(target.provider).search_query for target in enabled_targets
+    )
+    report = DiscoveryRunReport(
+        targets_processed=len(enabled_targets),
+        dry_run=dry_run,
+        board_only_coverage=not has_query_connector,
+    )
 
     for index, target in enumerate(enabled_targets):
         if index > 0 and sleep_fn is not None:
@@ -115,6 +142,7 @@ def run_discovery(
             company=target.company,
             complete=fetch_res.complete,
             fetched_count=len(fetch_res.jobs),
+            capabilities=fetch_res.capabilities,
             error=fetch_res.error,
         )
 

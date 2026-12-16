@@ -15,7 +15,13 @@ from app.discovery.base import (
     infer_remote_type,
     parse_iso_datetime,
 )
-from app.schemas import FetchResult, NormalizedJob, TargetConfig
+from app.schemas import AdapterCapabilities, FetchResult, NormalizedJob, TargetConfig
+
+GREENHOUSE_CAPABILITIES = AdapterCapabilities(
+    list_board=True,
+    search_query=False,
+    get_description=True,
+)
 
 
 def greenhouse_board_url(board: str) -> str:
@@ -99,6 +105,7 @@ def fetch_greenhouse_jobs(
         return FetchResult(
             provider="greenhouse",
             board_id=target.board,
+            capabilities=GREENHOUSE_CAPABILITIES,
             jobs=[],
             complete=False,
             status_code=status_code,
@@ -111,6 +118,7 @@ def fetch_greenhouse_jobs(
         return FetchResult(
             provider="greenhouse",
             board_id=target.board,
+            capabilities=GREENHOUSE_CAPABILITIES,
             jobs=[],
             complete=False,
             status_code=status_code,
@@ -120,6 +128,7 @@ def fetch_greenhouse_jobs(
     return FetchResult(
         provider="greenhouse",
         board_id=target.board,
+        capabilities=GREENHOUSE_CAPABILITIES,
         jobs=jobs,
         complete=True,
         status_code=status_code,

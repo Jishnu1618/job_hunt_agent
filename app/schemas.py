@@ -65,6 +65,16 @@ class NormalizedJob(BaseModel):
     sponsorship: bool | None = None
 
 
+class AdapterCapabilities(BaseModel):
+    """Explicit retrieval capabilities declared by a discovery source adapter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    list_board: bool
+    search_query: bool
+    get_description: bool
+
+
 class FetchResult(BaseModel):
     """Outcome of fetching one configured discovery source."""
 
@@ -72,6 +82,11 @@ class FetchResult(BaseModel):
 
     provider: ProviderName
     board_id: str
+    capabilities: AdapterCapabilities = Field(
+        default_factory=lambda: AdapterCapabilities(
+            list_board=True, search_query=False, get_description=True
+        )
+    )
     jobs: list[NormalizedJob] = Field(default_factory=list)
     complete: bool
     status_code: int | None = None
