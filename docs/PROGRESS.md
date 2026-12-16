@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative baseline: v3.1 (`AGENTS (1).md` + `MASTER_SPEC_V3 (1).md`)
-Current phase: 1B — Search planner (next up after completing Phase 0 and Phase 1A v3.1 gate)
-Status: Phase 0 and Phase 1A complete; Phases 2 and 3 (Tasks 1–4) preserved from v3.0 build; v3.1 Phases 1B–1D and remaining tasks queued sequentially.
+Current phase: 2 — Detailed JD analysis, ranking and usable MVP (finalizing v3.1 runtime LLM/Ollama provider connector)
+Status: Phases 0, 1A, 1B, 1C, and 1D complete (fixture-verified); Phase 2 core & screening reuse complete; Phase 3 backend & core React views complete.
 
 ## Phase 0 — Foundation (Complete)
 - [x] Initialize project and lockfile
@@ -18,33 +18,34 @@ Status: Phase 0 and Phase 1A complete; Phases 2 and 3 (Tasks 1–4) preserved fr
 - [x] Manual URL and pasted-JD import
 - [x] Discovery and job list CLI with board-only coverage reporting
 
-## Phase 1B — Search planner (v3.1)
-- [ ] Typed search profile and proposal schema, manual/template fallback, and validation
-- [ ] Local or opt-in sanitized LLM planner behind fake provider first + caching
-- [ ] Source-aware execution via existing adapters
+## Phase 1B — Search planner (Complete)
+- [x] Typed search profile and proposal schema, manual/template fallback, and validation
+- [x] Local or opt-in sanitized LLM planner behind fake provider first + caching
+- [x] Source-aware execution via existing adapters
 
-## Phase 1C — Semantic relevance screening (v3.1)
-- [ ] Batched structured relevance classification, evidence verification, and conservative blockers
-- [ ] Persist `relevance_results` states, uncertain/unscreened backlog, and cache
-- [ ] Coverage summary and CLI filters; reuse public facts in Phase 2
+## Phase 1C — Semantic relevance screening (Complete)
+- [x] Batched structured relevance classification, evidence verification, and conservative blockers
+- [x] Persist `relevance_results` states, uncertain/unscreened backlog, and cache
+- [x] Coverage summary and CLI filters; reuse public facts in Phase 2
 
-## Phase 1D — Bounded refinement (v3.1, optional)
-- [ ] Per-run history, budgets, and stop conditions (max 3 rounds)
-- [ ] Validated second-pass proposal and stop tests
+## Phase 1D — Bounded refinement (Complete — optional loop)
+- [x] Per-run history, budgets, and stop conditions (max 3 rounds)
+- [x] Validated second-pass proposal and stop tests
 
-## Phase 2 — Detailed JD analysis, ranking and usable MVP (v3.0 baseline complete; v3.1 screening reuse pending 1C)
+## Phase 2 — Detailed JD analysis, ranking and usable MVP
 - [x] Skill aliases, eligibility blockers, and deterministic rubric
 - [x] Resume comparison and ranking explanation
 - [x] Score cache, triage, and manual application tracking CLI
 - [x] Optional public-only JD extractor with privacy routing
-- [ ] Reuse Phase 1C screening facts and wire optional runtime extraction into `rank` (after 1C)
+- [x] Reuse Phase 1C verified screening facts in `rank_active_jobs`
+- [ ] Wire optional runtime Ollama/Groq/OpenRouter provider adapter into `rank` / `discover` / `screen` with degraded-mode status banner
 
 ## Phase 3 — Tracking, Gmail and minimal dashboard
 - [x] Extended events, tasks, follow-up flags, and manual status transitions
 - [x] Mocked Gmail read-only parser, matcher, and inbox review queue
 - [x] Local FastAPI endpoints with auth, Host/Origin, and CSRF protection
 - [x] React core views (Today, Jobs, Applications, Inbox review)
-- [ ] Optional local Ollama email extraction, live Gmail OAuth consent, and v3.1 relevance/search UI filters
+- [ ] Optional local Ollama email extraction, live Gmail OAuth consent, and v3.1 relevance/coverage filters in API/UI
 
 ## Phases 4A–4C, 5, 6 — Pending
 - [ ] Phase 4A: Safe deterministic HITL assistance
@@ -54,21 +55,19 @@ Status: Phase 0 and Phase 1A complete; Phases 2 and 3 (Tasks 1–4) preserved fr
 - [ ] Phase 6: Scheduling and release hardening
 
 ## Last completed task
-- Change: Closed the Phase 1A v3.1 gap by adding `AdapterCapabilities` (`list_board`, `search_query`, `get_description`) across `app/schemas.py`, `app/discovery/base.py`, `greenhouse.py`, `lever.py`, `ashby.py`, and `manual.py`, surfacing `board_only_coverage` in `app/discovery/service.py` and `app/cli.py`, adding `tests/unit/test_adapter_capabilities.py`, and aligning `docs/PROGRESS.md` to the v3.1 roadmap.
+- Change: Implemented Phase 1B (`app/discovery/planner.py`), Phase 1C (`app/discovery/relevance.py`, `RelevanceResult` in `app/models.py`, migration `0006_relevance_results`, Phase 2 screening-fact reuse in `app/tracking.py`, `screen` and `jobs list --relevance` in `app/cli.py`), and Phase 1D (`app/discovery/search.py`, `discover --refine` in `app/cli.py`), plus unit tests (`tests/unit/test_planner.py`, `tests/unit/test_relevance.py`, `tests/unit/test_search_refinement.py`). Fixed word-boundary matching for `role_families` in `classify_job_rules`.
 - Tests actually run:
   - `uv run pytest -q`
   - `uv run ruff check .`
   - `uv run ruff format --check .`
-  - `npm run lint` and `npm run build` (in `frontend/`)
 - Results:
-  - `uv run pytest -q`: `77 passed`.
+  - `uv run pytest -q`: `85 passed`.
   - `uv run ruff check .`: all checks passed.
-  - `uv run ruff format --check .`: 51 files formatted cleanly.
-  - Frontend `npm run lint` and `npm run build`: passed (unchanged since Phase 3 Task 4).
+  - `uv run ruff format --check .`: 58 files formatted cleanly.
 - Decisions/assumptions:
-  - Preserved all existing passing Phase 0, Phase 1A, Phase 2, and Phase 3 (Tasks 1–4) implementations per `AGENTS (1).md` §5 ("preserve it and fill the gap; do not rewrite from scratch").
-  - Authoritative v3.1 spec files currently reside at `AGENTS (1).md` and `MASTER_SPEC_V3 (1).md` alongside historical v1/v2 references.
+  - Search plan cache is stored atomically in `data_dir/search_plan_cache.json` keyed by sanitized profile + enabled target IDs + prompt version.
+  - Relevance screening enforces word-boundary matching on both skill names and role-family tokens, verifies LLM evidence snippets verbatim against source JD text, degrades invalid/partial items to `uncertain`, and preserves unscreened jobs as `not_screened` on budget exhaustion.
+  - Bounded refinement checks kill switch before rounds/actions, caps rounds at 3, and never refetches already-polled board-only feeds (`search_query=False`).
 - Known issues / blocked integrations:
-  - Live ATS board pilot requires owner-supplied `config/targets.yaml` board slugs.
-  - Live Gmail OAuth (`gmail.readonly`), local Ollama models, and cloud Groq/OpenRouter API keys require owner setup/consent.
-- Next task: Phase 1B, Task 1 — Implement typed search profile and proposal schemas, manual/template fallback plan, and plan validation (`app/discovery/planner.py`).
+  - Live runtime LLM providers (Ollama loopback `127.0.0.1:11434`, opt-in Groq/OpenRouter via `keyring`), live `config/targets.yaml` boards, and live Gmail OAuth consent require owner configuration/credentials.
+- Next task: Phase 2 runtime LLM provider connector (`Ollama` + opt-in `Groq`/`OpenRouter` HTTP clients using `keyring`, transparent degraded rules-only indicator) and Phase 3 v3.1 `relevance`/coverage UI filters.

@@ -283,3 +283,33 @@ class EmailMessage(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class RelevanceResult(Base):
+    """Cached semantic relevance screening classification and verified JD evidence."""
+
+    __tablename__ = "relevance_results"
+    __table_args__ = (
+        UniqueConstraint(
+            "job_id",
+            "jd_hash",
+            "search_profile_version",
+            "classifier_version",
+            name="uq_relevance_results_cache_key",
+        ),
+        Index("ix_relevance_results_state", "relevance"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    jd_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    search_profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    classifier_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    relevance: Mapped[str] = mapped_column(String(32), nullable=False)
+    role_family: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    evidence_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )

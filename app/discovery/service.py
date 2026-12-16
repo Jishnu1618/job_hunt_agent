@@ -16,7 +16,7 @@ from app.discovery.dedup import UpsertSummary, apply_fetch_result, upsert_normal
 from app.discovery.greenhouse import GREENHOUSE_CAPABILITIES, fetch_greenhouse_jobs
 from app.discovery.lever import LEVER_CAPABILITIES, fetch_lever_jobs
 from app.discovery.manual import MANUAL_CAPABILITIES, build_pasted_jd_job, import_job_from_url
-from app.models import Job
+from app.models import Job, RelevanceResult
 from app.schemas import (
     AdapterCapabilities,
     FetchResult,
@@ -80,6 +80,7 @@ class JobSummary:
     active: bool
     possible_duplicate_of_id: int | None
     canonical_url: str | None
+    relevance: str | None = None
 
 
 def load_targets_config(targets_path: Path) -> TargetsFileConfig:
@@ -226,6 +227,7 @@ def list_jobs(
     *,
     active_only: bool = True,
     triage_status: str | None = None,
+    relevance: str | None = None,
     limit: int = 50,
 ) -> list[JobSummary]:
     """Query persisted jobs ordered by most recently observed."""
@@ -235,19 +237,37 @@ def list_jobs(
             stmt = stmt.where(Job.active.is_(True))
         if triage_status is not None:
             stmt = stmt.where(Job.triage_status == triage_status)
-        stmt = stmt.order_by(Job.last_seen_at.desc(), Job.id.desc()).limit(limit)
+        stmt = stmt.order_by(Job.last_seen_at.desc(), Job.id.desc())
         rows = session.scalars(stmt).all()
-        return [
-            JobSummary(
-                id=row.id,
-                company=row.company,
-                title=row.title,
-                location=row.location,
-                remote_type=row.remote_type,
-                triage_status=row.triage_status,
-                active=row.active,
-                possible_duplicate_of_id=row.possible_duplicate_of_id,
-                canonical_url=row.canonical_url,
+
+        rel_by_job: dict[int, str] = {}
+        for rel_row in session.scalars(
+            select(RelevanceResult).order_by(
+                RelevanceResult.created_at.desc(), RelevanceResult.id.desc()
             )
-            for row in rows
-        ]
+        ).all():
+            if rel_row.job_id not in rel_by_job:
+                rel_by_job[rel_row.job_id] = rel_row.relevance
+
+        summaries: list[JobSummary] = []
+        for row in rows:
+            row_rel = rel_by_job.get(row.id, "not_screened")
+            if relevance is not None and row_rel != relevance:
+                continue
+            summaries.append(
+                JobSummary(
+                    id=row.id,
+                    company=row.company,
+                    title=row.title,
+                    location=row.location,
+                    remote_type=row.remote_type,
+                    triage_status=row.triage_status,
+                    active=row.active,
+                    possible_duplicate_of_id=row.possible_duplicate_of_id,
+                    canonical_url=row.canonical_url,
+                    relevance=row_rel,
+                )
+            )
+            if len(summaries) >= limit:
+                break
+        return summaries

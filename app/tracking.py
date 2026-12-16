@@ -10,6 +10,7 @@ from typing import Literal
 from sqlalchemy import case, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.discovery.relevance import get_latest_relevance_facts
 from app.models import (
     Application,
     ApplicationEvent,
@@ -141,6 +142,17 @@ def rank_active_jobs(
                 verdict = RankingVerdict.model_validate_json(cached.verdict_json)
                 cache_hit = True
             else:
+                rel_facts = get_latest_relevance_facts(session, job.id, job.jd_hash)
+                exp_req: list[str] | None = None
+                exp_pref: list[str] | None = None
+                if (
+                    rel_facts is not None
+                    and rel_facts[1].source == "llm_verified"
+                    and (rel_facts[1].required_skills or rel_facts[1].preferred_skills)
+                ):
+                    exp_req = rel_facts[1].required_skills
+                    exp_pref = rel_facts[1].preferred_skills
+
                 verdict = score_job(
                     JobInput(
                         id=job.id,
@@ -155,6 +167,8 @@ def rank_active_jobs(
                     profile,
                     scoring_config,
                     now=eval_now,
+                    explicit_required_skills=exp_req,
+                    explicit_preferred_skills=exp_pref,
                 )
                 cache_hit = False
                 existing_same_key = session.scalar(

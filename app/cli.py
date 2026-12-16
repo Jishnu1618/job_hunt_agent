@@ -12,7 +12,10 @@ from sqlalchemy import select
 from app.backup import create_backup
 from app.db import create_session_factory, create_sqlite_engine
 from app.discovery.manual import UnsafeUrlError
-from app.discovery.service import import_manual_job, list_jobs, run_discovery
+from app.discovery.planner import get_or_build_search_plan, preview_search_profile_payload
+from app.discovery.relevance import screen_active_jobs
+from app.discovery.search import RefinementBudget, run_bounded_discovery
+from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
 from app.models import Resume
 from app.profile import validate_profile_file
 from app.ranking import load_scoring_config
@@ -86,7 +89,70 @@ def _handle_backup(settings: AppSettings, include_resumes: bool, verify_restore:
     return 0
 
 
-def _handle_discover(settings: AppSettings, targets_path: Path | None, dry_run: bool) -> int:
+def _handle_discover(
+    settings: AppSettings,
+    targets_path: Path | None,
+    dry_run: bool,
+    refresh_plan: bool = False,
+    preview_plan: bool = False,
+    refine: bool = False,
+) -> int:
+    resolved_targets = targets_path.resolve() if targets_path is not None else settings.targets_path
+    if refine:
+        if settings.profile_path is None or not settings.profile_path.is_file():
+            print("Discovery refinement FAILED: profile_path is missing.")
+            return 1
+        validation = validate_profile_file(settings.profile_path, resumes_dir=settings.resumes_dir)
+        if not validation.valid or validation.profile is None:
+            print("Discovery refinement FAILED: invalid profile.")
+            return 1
+        if resolved_targets is None or not resolved_targets.is_file():
+            print("Discovery refinement FAILED: targets_path is missing.")
+            return 1
+        targets_cfg = load_targets_config(resolved_targets)
+        try:
+            engine, factory = _session_factory_for(settings)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"Discovery FAILED: {exc}")
+            return 1
+        try:
+            bounded = run_bounded_discovery(
+                settings=settings,
+                session_factory=factory,
+                profile=validation.profile,
+                approved_targets=targets_cfg.targets,
+                budget=RefinementBudget(max_model_requests=settings.daily_cloud_request_budget),
+                refine=True,
+            )
+        finally:
+            engine.dispose()
+        print(
+            f"Bounded discovery complete: rounds={bounded.rounds_executed}, "
+            f"boards={bounded.boards_polled}, inserted={bounded.total_inserted_jobs}, "
+            f"relevant={bounded.coverage.relevant}, stop_reason={bounded.stop_reason}"
+        )
+        return 0
+
+    if (refresh_plan or preview_plan) and settings.profile_path and settings.profile_path.is_file():
+        validation = validate_profile_file(settings.profile_path, resumes_dir=settings.resumes_dir)
+        if validation.valid and validation.profile is not None:
+            if preview_plan:
+                print("Sanitized search profile preview:")
+                print(preview_search_profile_payload(validation.profile))
+            if resolved_targets is not None and resolved_targets.is_file():
+                targets_cfg = load_targets_config(resolved_targets)
+                plan = get_or_build_search_plan(
+                    settings=settings,
+                    profile=validation.profile,
+                    approved_targets=targets_cfg.targets,
+                    refresh=refresh_plan,
+                )
+                print(
+                    f"Search plan ({plan.source}, cached={plan.from_cache}): "
+                    f"aliases={len(plan.role_aliases)}, queries={len(plan.skill_queries)}, "
+                    f"targets={len(plan.target_ids)}"
+                )
+
     try:
         engine, factory = _session_factory_for(settings)
     except (FileNotFoundError, ValueError) as exc:
@@ -97,7 +163,7 @@ def _handle_discover(settings: AppSettings, targets_path: Path | None, dry_run: 
         report = run_discovery(
             settings,
             factory,
-            targets_path=targets_path.resolve() if targets_path is not None else None,
+            targets_path=resolved_targets,
             dry_run=dry_run,
         )
     except (FileNotFoundError, ValueError) as exc:
@@ -171,6 +237,7 @@ def _handle_jobs_list(settings: AppSettings, args: argparse.Namespace) -> int:
             factory,
             active_only=not args.all,
             triage_status=args.status,
+            relevance=args.relevance,
             limit=args.limit,
         )
     finally:
@@ -187,10 +254,48 @@ def _handle_jobs_list(settings: AppSettings, args: argparse.Namespace) -> int:
             else ""
         )
         loc = job.location or "unspecified"
+        rel_note = f" rel={job.relevance}" if job.relevance else ""
         print(
-            f"#{job.id} [{job.triage_status}] {job.title} @ {job.company} "
+            f"#{job.id} [{job.triage_status}]{rel_note} {job.title} @ {job.company} "
             f"({loc}, {job.remote_type}, active={job.active}){dup_note}"
         )
+    return 0
+
+
+def _handle_screen(settings: AppSettings, args: argparse.Namespace) -> int:
+    profile_path = args.profile.resolve() if args.profile is not None else settings.profile_path
+    if profile_path is None:
+        print("Screen FAILED: profile_path is not configured.")
+        return 1
+    validation = validate_profile_file(profile_path, resumes_dir=settings.resumes_dir)
+    if not validation.valid or validation.profile is None:
+        for err in validation.errors:
+            print(f"ERROR: {err}")
+        return 1
+
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Screen FAILED: {exc}")
+        return 1
+
+    try:
+        summary = screen_active_jobs(
+            settings=settings,
+            session_factory=factory,
+            profile=validation.profile,
+            remaining_budget=args.budget,
+        )
+    finally:
+        engine.dispose()
+
+    mode = "rules_degraded" if summary.degraded_mode else "llm_verified"
+    print(
+        f"Screening complete ({mode}): total={summary.total_active_jobs}, "
+        f"cached={summary.screened_from_cache}, newly_screened={summary.newly_screened}, "
+        f"relevant={summary.relevant}, uncertain={summary.uncertain}, "
+        f"unlikely={summary.unlikely}, not_screened={summary.not_screened}"
+    )
     return 0
 
 
@@ -349,6 +454,9 @@ def build_parser() -> argparse.ArgumentParser:
     discover_parser = subparsers.add_parser("discover", help="Fetch enabled ATS targets")
     discover_parser.add_argument("--targets", type=Path, default=None)
     discover_parser.add_argument("--dry-run", action="store_true")
+    discover_parser.add_argument("--refresh-plan", action="store_true")
+    discover_parser.add_argument("--preview-plan", action="store_true")
+    discover_parser.add_argument("--refine", action="store_true")
 
     import_parser = subparsers.add_parser("import-job", help="Import a job by HTTPS URL or JD text")
     import_parser.add_argument("--company", required=True)
@@ -372,7 +480,18 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["NEW", "SHORTLISTED", "SKIPPED", "ARCHIVED"],
         default=None,
     )
+    list_parser.add_argument(
+        "--relevance",
+        choices=["relevant", "uncertain", "unlikely", "not_screened"],
+        default=None,
+    )
     list_parser.add_argument("--limit", type=int, default=50)
+
+    screen_parser = subparsers.add_parser(
+        "screen", help="Run semantic relevance screening on active jobs"
+    )
+    screen_parser.add_argument("--profile", type=Path, default=None)
+    screen_parser.add_argument("--budget", type=int, default=10)
 
     shortlist_parser = jobs_sub.add_parser("shortlist", help="Shortlist a job for preparation")
     shortlist_parser.add_argument("job_id", type=int)
@@ -415,11 +534,20 @@ def main(
             verify_restore=not bool(args.no_verify),
         )
     if args.command == "discover":
-        return _handle_discover(active_settings, args.targets, dry_run=bool(args.dry_run))
+        return _handle_discover(
+            active_settings,
+            args.targets,
+            dry_run=bool(args.dry_run),
+            refresh_plan=bool(args.refresh_plan),
+            preview_plan=bool(args.preview_plan),
+            refine=bool(args.refine),
+        )
     if args.command == "import-job":
         return _handle_import_job(active_settings, args)
     if args.command == "rank":
         return _handle_rank(active_settings, args)
+    if args.command == "screen":
+        return _handle_screen(active_settings, args)
     if args.command == "jobs":
         if args.jobs_command == "list":
             return _handle_jobs_list(active_settings, args)

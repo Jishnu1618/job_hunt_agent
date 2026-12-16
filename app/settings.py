@@ -66,8 +66,10 @@ class AppSettings(BaseSettings):
 
     enable_public_llm: bool = False
     public_llm_provider: Literal["none", "groq", "openrouter"] = "none"
+    enable_sanitized_cloud_planning: bool = False
     enable_local_llm: bool = False
     ollama_base_url: str = "http://127.0.0.1:11434"
+    daily_cloud_request_budget: int = Field(default=50, ge=1, le=500)
 
     enable_gmail_sync: bool = False
     enable_form_assistant: bool = False
@@ -194,7 +196,9 @@ class AppSettings(BaseSettings):
             "api_port": self.api_port,
             "enable_public_llm": self.enable_public_llm,
             "public_llm_provider": self.public_llm_provider,
+            "enable_sanitized_cloud_planning": self.enable_sanitized_cloud_planning,
             "enable_local_llm": self.enable_local_llm,
+            "daily_cloud_request_budget": self.daily_cloud_request_budget,
             "enable_gmail_sync": self.enable_gmail_sync,
             "enable_form_assistant": self.enable_form_assistant,
             "enable_screenshots": self.enable_screenshots,
