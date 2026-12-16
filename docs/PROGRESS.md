@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **M2 — Browser discovery vertical slice (one aggregator)** (M0 & M1 Complete)
-Status: M1 gate passed; ready to start M2
+Current milestone: **M3 — Multi-source aggregation and manual intake** (M0, M1 & M2 Complete)
+Status: M2 gate passed (`102 passed` against unit + synthetic multi-page Playwright fixtures); ready to start M3 pending optional owner-approved live aggregator URL / LLM credentials for live M2 pilot.
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -16,9 +16,9 @@ Status: M1 gate passed; ready to start M2
   - [x] M1.1: `profile_sources`, `profile_evidence`, `profile_versions` schema + migration `0007_profile_evidence` + `app/profile/` package
   - [x] M1.2: PDF (`pypdf` + scanned-PDF flagging), DOCX (`python-docx`), TXT/Markdown, transcript CSV, public portfolio HTTPS URL, and bounded GitHub local/public repo ingestion (`app/profile/ingestion.py`)
   - [x] M1.3: Conflict flagging, coursework vs employment isolation, review/approval, immutable `ProfileVersion` snapshots, independent per-resume coverage vs master profile, source deletion + score invalidation, and `profile import|review|snapshot|delete` CLI (`app/profile/review.py`, `app/cli.py`, `tests/unit/test_profile_ingestion.py`)
-- [ ] **M2 — Browser discovery vertical slice (one aggregator)**
-  - [ ] M2.1: Playwright observation, ephemeral element IDs, typed action contract (`observe`, `search`, `select_filter`, `open_listing`, `scroll`, `next_page`, `back`, `expand_description`, `extract_jobs`, `finish`, `needs_human`), SSRF/host policy, cancellation & budgets
-  - [ ] M2.2: LLM observe/reason/act/extract loop with `FakeLLMProvider` on synthetic multi-page aggregator HTML fixtures + one owner-approved live aggregator pilot
+- [x] **M2 — Browser discovery vertical slice (one aggregator)**
+  - [x] M2.1: Playwright bounded DOM observation (`observe_bounded`), ephemeral `data-hitl-obs-id` mapping, typed `BrowserActionProposal` contract (`observe`, `search`, `select_filter`, `open_listing`, `scroll`, `next_page`, `back`, `expand_description`, `extract_jobs`, `finish`, `needs_human`), tracking-parameter stripping, SSRF/allowed-hosts route blocking, `kill_switch.flag` cancellation & per-source budgets (`app/discovery/policy.py`, `app/discovery/browser.py`)
+  - [x] M2.2: Reusable LLM-directed observe/reason/act/extract discovery loop (`app/discovery/agent.py`), `DiscoveryRun` ORM + migration `0008_discovery_runs`, `discover --source <id>` CLI (`app/cli.py`), and synthetic multi-page `127.0.0.1` Playwright + adversarial safety tests (`tests/unit/test_browser_agent.py`)
 - [ ] **M3 — Multi-source aggregation and manual intake**
 - [ ] **M4 — JD intelligence, ranking and resume recommendation**
 - [ ] **M5 — Local dashboard**
@@ -35,17 +35,20 @@ Status: M1 gate passed; ready to start M2
 - GitHub local repo inspection reads only bounded `README` / manifest / `test_*.py` filenames, skips `.env`/credentials/binaries/`node_modules`/`.venv`, and never executes repository code.
 - Conflicting graduation years across sources mark both claims `conflicting` and require explicit `resolve_conflict_keep_id` before promotion to `verified`.
 - Resume variants track verified `skill_tags_json` and `evidence_ids_json` strictly from claims observed in that resume source, distinct from `master_verified_skills`.
+- M2 browser discovery launches an isolated persistent Chromium/Edge/Chrome context (`accept_downloads=False`, popups auto-closed, route handler enforcing HTTPS + approved hosts + public-IP DNS check) and binds every interactive element to an ephemeral `observation_id` so stale, hallucinated, mismatched-role, or prompt-injected navigation actions fail closed in Python.
+- M2 extracts and persists structured `Job` records (`provider="browser"`) and `DiscoveryRun` metrics (`actions_used`, `pages_visited`, `detail_reads`, `llm_calls_used`, `jobs_inserted`, `stop_reason`), keeping unapproved/disabled sources blocked until explicit `access_status="approved"`.
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
-- `uv run pytest -q` — passed (`97 passed`, including M1 PDF/DOCX/CSV/GitHub/conflict/snapshot/deletion tests and local `127.0.0.1` Playwright fixture test).
+- `uv run pytest -q` — passed (`102 passed`, including 5 M2 unit/Playwright/adversarial tests in `tests/unit/test_browser_agent.py` covering stale `observation_id`, hallucinated `element_id`, host/IP SSRF blocking, embedded prompt injection, tracking-param stripping, 1-retry malformed JSON recovery, unconventional role inspection, budget exhaustion, `kill_switch.flag` cancellation, and CLI source approval gating).
 - `uv run ruff check .` — passed (`All checks passed!`).
-- `uv run ruff format --check .` — passed (`72 files already formatted`).
+- `uv run ruff format --check .` — passed (`77 files already formatted`).
 
 ## Known Issues & External Blockers
-- Live Ollama, Groq, and OpenRouter endpoints remain unverified live until owner enables them and configures local Ollama / `keyring` API keys.
-- Live aggregator URLs and company career portals (`config/sources.yaml`) require owner-supplied URLs and explicit access approval before M2 live runs.
+- Live Ollama, Groq (`GROQ_API_KEY`), and OpenRouter (`OPENROUTER_API_KEY`) endpoints remain unverified against live APIs until the owner installs/enables local Ollama or stores free-tier cloud keys via Windows Credential Manager (`keyring`).
+- Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for a live M2 pilot.
+- Standalone Playwright Chromium binary is not downloaded in `%LOCALAPPDATA%\ms-playwright`; `launch_isolated_context` falls back cleanly to system Microsoft Edge / Google Chrome headless channels.
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.
 
 ## Exact Next Implementation Task
-- **M2, Task 1:** Implement Playwright page observation (`observe_bounded`), ephemeral element ID snapshot mapping, typed browser action schema (`observe`, `search`, `select_filter`, `open_listing`, `scroll`, `next_page`, `back`, `expand_description`, `extract_jobs`, `finish`, `needs_human`), SSRF/allowed-hosts policy enforcement, and cancellation/budget controls in `app/discovery/browser.py` + `app/discovery/policy.py` with synthetic multi-page HTML fixtures.
+- **M3, Task 1:** Implement priority-ordered multi-source scheduling, bulk manual URL/text import, hiring-post intake preserving incomplete items without a direct job link in a manual-link resolution review queue (`review_queue`), and official company career portal + cross-source URL/company+title deduplication tests.

@@ -319,6 +319,27 @@ class RelevanceResult(Base):
     )
 
 
+class DiscoveryRun(Base):
+    """Durable execution log for bounded browser and source discovery runs."""
+
+    __tablename__ = "discovery_runs"
+    __table_args__ = (Index("ix_discovery_runs_source_status", "source_id", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="running")
+    actions_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pages_visited: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    detail_reads: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    llm_calls_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    jobs_inserted: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stop_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ProfileSource(Base):
     """Imported candidate source material (resume, transcript, portfolio, GitHub, coursework)."""
 

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _BOARD_SLUG_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 
-ProviderName = Literal["greenhouse", "lever", "ashby", "manual"]
+ProviderName = Literal["greenhouse", "lever", "ashby", "manual", "browser"]
 RemoteType = Literal["remote", "hybrid", "onsite", "unknown"]
 TriageStatus = Literal["NEW", "SHORTLISTED", "SKIPPED", "ARCHIVED"]
 

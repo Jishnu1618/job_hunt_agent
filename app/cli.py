@@ -16,11 +16,13 @@ from sqlalchemy import select
 
 from app.backup import create_backup
 from app.db import create_session_factory, create_sqlite_engine, sqlite_url_for_path
+from app.discovery.agent import run_browser_discovery
 from app.discovery.manual import UnsafeUrlError
 from app.discovery.planner import get_or_build_search_plan, preview_search_profile_payload
 from app.discovery.relevance import screen_active_jobs
 from app.discovery.search import RefinementBudget, run_bounded_discovery
 from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
+from app.llm import ProviderUnavailableError, build_llm_provider
 from app.models import Resume
 from app.profile import validate_profile_file
 from app.profile.ingestion import SourceType
@@ -289,6 +291,74 @@ def _handle_backup(settings: AppSettings, include_resumes: bool, verify_restore:
     return 0
 
 
+def _handle_browser_discover(
+    settings: AppSettings,
+    *,
+    source_id: str,
+    sources_path: Path | None,
+    headless: bool,
+) -> int:
+    target = sources_path.resolve() if sources_path is not None else settings.sources_path
+    if target is None or not target.is_file():
+        print(f"Browser discovery FAILED: sources config not found at {target}.")
+        return 1
+    raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    cfg = SourcesFileConfig.model_validate(raw)
+    source = next((item for item in cfg.sources if item.id == source_id), None)
+    if source is None:
+        print(f"Browser discovery FAILED: source '{source_id}' not found in {target}.")
+        return 1
+    if not source.enabled or source.access_status != "approved":
+        print(
+            f"Browser discovery blocked: source '{source.id}' must be enabled and "
+            f"access_status='approved' (got enabled={source.enabled}, "
+            f"access_status={source.access_status})."
+        )
+        return 1
+
+    if settings.profile_path is None or not settings.profile_path.is_file():
+        print("Browser discovery FAILED: profile_path is missing.")
+        return 1
+    validation = validate_profile_file(settings.profile_path, resumes_dir=settings.resumes_dir)
+    if not validation.valid or validation.profile is None:
+        print("Browser discovery FAILED: invalid profile.")
+        return 1
+
+    try:
+        provider = build_llm_provider(settings)
+    except ProviderUnavailableError as exc:
+        print(f"Browser discovery FAILED: {exc}")
+        return 1
+
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Browser discovery FAILED: {exc}")
+        return 1
+
+    try:
+        report = run_browser_discovery(
+            settings=settings,
+            session_factory=factory,
+            source=source,
+            profile=validation.profile,
+            provider=provider,
+            limits=cfg.limits,
+            headless=headless,
+        )
+    finally:
+        engine.dispose()
+
+    print(
+        f"Browser discovery complete: run_id={report.run_id}, source={report.source_id}, "
+        f"status={report.status}, stop_reason={report.stop_reason}, "
+        f"actions={report.actions_used}, pages={report.pages_visited}, "
+        f"details={report.detail_reads}, llm_calls={report.llm_calls_used}, "
+        f"inserted={report.jobs_inserted}, updated={report.jobs_updated}"
+    )
+    return 1 if report.status == "failed" else 0
+
+
 def _handle_discover(
     settings: AppSettings,
     targets_path: Path | None,
@@ -296,7 +366,17 @@ def _handle_discover(
     refresh_plan: bool = False,
     preview_plan: bool = False,
     refine: bool = False,
+    source_id: str | None = None,
+    sources_path: Path | None = None,
+    headless: bool = True,
 ) -> int:
+    if source_id is not None:
+        return _handle_browser_discover(
+            settings,
+            source_id=source_id,
+            sources_path=sources_path,
+            headless=headless,
+        )
     resolved_targets = targets_path.resolve() if targets_path is not None else settings.targets_path
     if refine:
         if settings.profile_path is None or not settings.profile_path.is_file():
@@ -685,7 +765,12 @@ def build_parser() -> argparse.ArgumentParser:
     backup_parser.add_argument("--include-resumes", action="store_true")
     backup_parser.add_argument("--no-verify", action="store_true")
 
-    discover_parser = subparsers.add_parser("discover", help="Fetch enabled ATS targets")
+    discover_parser = subparsers.add_parser(
+        "discover", help="Run LLM browser discovery (--source) or ATS board fetch"
+    )
+    discover_parser.add_argument("--source", default=None, help="Source ID from sources.yaml")
+    discover_parser.add_argument("--sources", type=Path, default=None)
+    discover_parser.add_argument("--headed", action="store_true", help="Show browser window")
     discover_parser.add_argument("--targets", type=Path, default=None)
     discover_parser.add_argument("--dry-run", action="store_true")
     discover_parser.add_argument("--refresh-plan", action="store_true")
@@ -790,6 +875,9 @@ def main(
             refresh_plan=bool(args.refresh_plan),
             preview_plan=bool(args.preview_plan),
             refine=bool(args.refine),
+            source_id=args.source,
+            sources_path=args.sources,
+            headless=not bool(args.headed),
         )
     if args.command == "import-job":
         return _handle_import_job(active_settings, args)
