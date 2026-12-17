@@ -66,7 +66,8 @@ class AppSettings(BaseSettings):
     api_port: int = Field(default=8000, ge=1024, le=65535)
 
     enable_public_llm: bool = False
-    public_llm_provider: Literal["none", "groq", "openrouter"] = "none"
+    public_llm_provider: Literal["none", "groq", "openrouter", "gemini"] = "none"
+    bulk_public_llm_provider: Literal["none", "groq", "openrouter", "gemini"] = "none"
     enable_sanitized_cloud_planning: bool = False
     enable_local_llm: bool = False
     ollama_base_url: str = "http://127.0.0.1:11434"
@@ -168,6 +169,10 @@ class AppSettings(BaseSettings):
 
         if not self.enable_public_llm and self.public_llm_provider != "none":
             raise ValueError("public_llm_provider must be 'none' when enable_public_llm is false")
+        if not self.enable_public_llm and self.bulk_public_llm_provider != "none":
+            raise ValueError(
+                "bulk_public_llm_provider must be 'none' when enable_public_llm is false"
+            )
         if self.enable_public_llm and self.public_llm_provider == "none":
             raise ValueError("public_llm_provider must be selected when enable_public_llm is true")
 
@@ -204,6 +209,7 @@ class AppSettings(BaseSettings):
             "api_port": self.api_port,
             "enable_public_llm": self.enable_public_llm,
             "public_llm_provider": self.public_llm_provider,
+            "bulk_public_llm_provider": self.bulk_public_llm_provider,
             "enable_sanitized_cloud_planning": self.enable_sanitized_cloud_planning,
             "enable_local_llm": self.enable_local_llm,
             "daily_cloud_request_budget": self.daily_cloud_request_budget,

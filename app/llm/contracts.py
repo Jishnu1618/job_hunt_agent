@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.settings import AppSettings
 
 DataClassification = Literal["PUBLIC", "SANITIZED", "PRIVATE"]
-LLMProviderKind = Literal["fake", "ollama", "groq", "openrouter"]
+LLMProviderKind = Literal["fake", "ollama", "groq", "openrouter", "gemini"]
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.I)
 
@@ -85,13 +85,14 @@ def enforce_llm_privacy_policy(
             )
         return
 
-    # Remote cloud providers (groq / openrouter):
+    # Remote cloud providers (groq / openrouter / gemini):
     if request.classification == "PRIVATE":
         raise PrivacyPolicyError(
             f"PRIVATE task '{request.task_name}' cannot use cloud provider '{provider_kind}'."
         )
 
-    if not settings.enable_public_llm or settings.public_llm_provider != provider_kind:
+    allowed_cloud = {settings.public_llm_provider, settings.bulk_public_llm_provider} - {"none"}
+    if not settings.enable_public_llm or provider_kind not in allowed_cloud:
         raise ProviderUnavailableError(
             f"Cloud provider '{provider_kind}' is not enabled in settings."
         )

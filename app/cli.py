@@ -325,7 +325,7 @@ def _handle_browser_discover(
         return 1
 
     try:
-        provider = build_llm_provider(settings)
+        provider = build_llm_provider(settings, classification="SANITIZED")
     except ProviderUnavailableError as exc:
         print(f"Browser discovery FAILED: {exc}")
         return 1

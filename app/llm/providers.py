@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from app.llm.contracts import (
+    DataClassification,
     LLMProviderKind,
     LLMRequest,
     LLMResponse,
@@ -17,9 +18,10 @@ from app.llm.contracts import (
 )
 from app.settings import AppSettings
 
-DEFAULT_OLLAMA_MODEL = "qwen2.5:3b"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_OLLAMA_MODEL = "qwen3.5:4b"
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
 DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 def load_runtime_secret(service_name: str, env_var: str) -> str | None:
@@ -252,20 +254,150 @@ class OpenRouterProvider(_OpenAICompatibleCloudProvider):
     env_var = "OPENROUTER_API_KEY"
 
 
+class GeminiProvider:
+    """Opt-in Google Gemini free-tier REST provider for PUBLIC/SANITIZED tasks."""
+
+    provider_kind: LLMProviderKind = "gemini"
+    default_model = DEFAULT_GEMINI_MODEL
+    keyring_service = "gemini_api_key"
+    env_var = "GEMINI_API_KEY"
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        *,
+        model: str | None = None,
+        api_key: str | None = None,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self.settings = settings
+        self.model = model or self.default_model
+        self._explicit_api_key = api_key
+        self._client = client
+
+    def generate_json(self, request: LLMRequest) -> LLMResponse:
+        """Send a strictly policy-checked PUBLIC/SANITIZED request to Gemini REST API."""
+        enforce_llm_privacy_policy(request, "gemini", self.settings)
+        token = self._explicit_api_key or load_runtime_secret(self.keyring_service, self.env_var)
+        if not token:
+            raise ProviderUnavailableError(
+                "Missing API key for gemini. "
+                "Set 'gemini_api_key' in Windows Credential Manager or GEMINI_API_KEY."
+            )
+
+        chosen_model = request.model or self.model
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:generateContent"
+        payload = {
+            "systemInstruction": {"parts": [{"text": request.system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": request.user_prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": request.max_tokens,
+                "responseMimeType": "application/json",
+            },
+        }
+        headers = {
+            "x-goog-api-key": token,
+            "Content-Type": "application/json",
+        }
+
+        owns_client = self._client is None
+        active = (
+            httpx.Client(timeout=request.timeout_seconds, follow_redirects=False)
+            if self._client is None
+            else self._client
+        )
+        try:
+            resp = active.post(endpoint, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ProviderUnavailableError(
+                f"Cloud provider 'gemini' request failed: {type(exc).__name__}"
+            ) from exc
+        finally:
+            if owns_client:
+                active.close()
+
+        if resp.status_code == 429:
+            raise ProviderUnavailableError("Cloud provider 'gemini' rate limited (429).")
+        if resp.status_code in {401, 403}:
+            raise ProviderUnavailableError(
+                f"Cloud provider 'gemini' rejected credentials ({resp.status_code})."
+            )
+        if resp.status_code != 200:
+            raise ProviderUnavailableError(
+                f"Cloud provider 'gemini' returned HTTP {resp.status_code}."
+            )
+
+        try:
+            body: dict[str, Any] = resp.json()
+            parts = body["candidates"][0]["content"]["parts"]
+            content = "".join(str(part.get("text", "")) for part in parts if isinstance(part, dict))
+            if not content:
+                raise ValueError("Empty Gemini response parts")
+            usage = body.get("usageMetadata") if isinstance(body.get("usageMetadata"), dict) else {}
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise ProviderUnavailableError(
+                "Cloud provider 'gemini' returned malformed payload."
+            ) from exc
+
+        return LLMResponse(
+            provider="gemini",
+            model=chosen_model,
+            raw_text=content,
+            prompt_tokens=usage.get("promptTokenCount"),
+            completion_tokens=usage.get("candidatesTokenCount"),
+        )
+
+
+def _cloud_provider_for_name(
+    name: str,
+    settings: AppSettings,
+    client: httpx.Client | None,
+) -> GroqProvider | OpenRouterProvider | GeminiProvider | None:
+    if name == "groq":
+        return GroqProvider(settings, client=client)
+    if name == "openrouter":
+        return OpenRouterProvider(settings, client=client)
+    if name == "gemini":
+        return GeminiProvider(settings, client=client)
+    return None
+
+
 def build_llm_provider(
     settings: AppSettings,
     *,
+    classification: DataClassification | None = None,
     prefer_local: bool = True,
     client: httpx.Client | None = None,
-) -> OllamaProvider | GroqProvider | OpenRouterProvider:
-    """Select an enabled runtime provider according to local-first policy."""
+) -> OllamaProvider | GroqProvider | OpenRouterProvider | GeminiProvider:
+    """Select an enabled runtime provider enforcing PRIVATE local-only and 4-tier routing."""
+    if classification == "PRIVATE":
+        if settings.enable_local_llm:
+            return OllamaProvider(settings, client=client)
+        raise ProviderUnavailableError(
+            "PRIVATE inference requires local Ollama (JOB_ENGINE_ENABLE_LOCAL_LLM=true)."
+        )
+
+    if classification == "PUBLIC" and settings.enable_public_llm:
+        bulk = _cloud_provider_for_name(settings.bulk_public_llm_provider, settings, client)
+        if bulk is not None:
+            return bulk
+        primary = _cloud_provider_for_name(settings.public_llm_provider, settings, client)
+        if primary is not None:
+            return primary
+
+    if classification == "SANITIZED" and settings.enable_public_llm:
+        if settings.enable_sanitized_cloud_planning or not settings.enable_local_llm:
+            primary = _cloud_provider_for_name(settings.public_llm_provider, settings, client)
+            if primary is not None:
+                return primary
+
     if prefer_local and settings.enable_local_llm:
         return OllamaProvider(settings, client=client)
     if settings.enable_public_llm:
-        if settings.public_llm_provider == "groq":
-            return GroqProvider(settings, client=client)
-        if settings.public_llm_provider == "openrouter":
-            return OpenRouterProvider(settings, client=client)
+        primary = _cloud_provider_for_name(settings.public_llm_provider, settings, client)
+        if primary is not None:
+            return primary
     if settings.enable_local_llm:
         return OllamaProvider(settings, client=client)
     raise ProviderUnavailableError(

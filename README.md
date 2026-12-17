@@ -34,30 +34,31 @@ uv run ruff format --check .
 
 - Store real runtime data outside the workspace when ready (e.g. set `JOB_ENGINE_DATA_DIR=%LOCALAPPDATA%\JobIntelligence\data` in `.env`).
 - Never commit `.env`, `config/profile.json`, `config/sources.yaml`, `config/targets.yaml`, `data/`, or `resumes/`.
-- Configure optional cloud LLM API keys via Windows Credential Manager (`keyring` service `hitl-job-engine`, accounts `groq_api_key` / `openrouter_api_key`) or runtime environment variables (`GROQ_API_KEY`, `OPENROUTER_API_KEY`). Local private tasks use loopback Ollama (`http://127.0.0.1:11434`) when enabled.
+- Configure optional cloud LLM API keys via Windows Credential Manager (`keyring` service `hitl-job-engine`, accounts `groq_api_key`, `gemini_api_key`, `openrouter_api_key`) or runtime environment variables (`GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`). Local private tasks use loopback Ollama (`http://127.0.0.1:11434`) when enabled.
 
 ### LLM Providers, APIs & Keys (Windows)
 
-All LLM providers are **off by default** (`enable_local_llm=false`, `enable_public_llm=false`, `enable_sanitized_cloud_planning=false`) so nothing leaves your machine unless you enable a provider. Private raw resumes/transcripts/personal details are restricted to local inference; cloud providers (`groq` / `openrouter`) only receive sanitized non-PII technical search summaries and public webpage data when `JOB_ENGINE_ENABLE_SANITIZED_CLOUD_PLANNING=true`.
+All LLM providers are **off by default** (`enable_local_llm=false`, `enable_public_llm=false`, `enable_sanitized_cloud_planning=false`) so nothing leaves your machine unless you enable a provider. Private raw resumes/transcripts/personal details are restricted strictly to local inference; cloud providers (`groq` / `gemini` / `openrouter`) only receive sanitized non-PII technical search summaries (`SANITIZED`) or public webpage/JD content (`PUBLIC`).
 
-| Provider | Cost / Key Needed | Default Model | Windows Env / Keyring Setup |
+| Role / Layer | Provider | Default Model | Windows Env / Keyring Setup |
 | --- | --- | --- | --- |
-| **Ollama (Local)** | Free, no API key needed | `qwen2.5:3b` | Install Ollama (`ollama serve`, `ollama pull qwen2.5:3b`) and set `JOB_ENGINE_ENABLE_LOCAL_LLM=true` |
-| **Groq (Cloud Free Tier)** | Free API key (`GROQ_API_KEY`) | `llama-3.3-70b-versatile` | Keyring `hitl-job-engine` / `groq_api_key` (or `GROQ_API_KEY`) + `JOB_ENGINE_ENABLE_PUBLIC_LLM=true`, `JOB_ENGINE_PUBLIC_LLM_PROVIDER=groq`, `JOB_ENGINE_ENABLE_SANITIZED_CLOUD_PLANNING=true` |
-| **OpenRouter (`:free` Tier)** | Free API key (`OPENROUTER_API_KEY`) | `meta-llama/llama-3.3-70b-instruct:free` | Keyring `hitl-job-engine` / `openrouter_api_key` (or `OPENROUTER_API_KEY`) + `JOB_ENGINE_ENABLE_PUBLIC_LLM=true`, `JOB_ENGINE_PUBLIC_LLM_PROVIDER=openrouter`, `JOB_ENGINE_ENABLE_SANITIZED_CLOUD_PLANNING=true` |
+| **Private profile intelligence** | **Ollama (Local)** | `qwen3.5:4b` | Install Ollama (`ollama serve`, `ollama pull qwen3.5:4b`) and set `JOB_ENGINE_ENABLE_LOCAL_LLM=true` |
+| **Primary discovery agent** | **Groq (Cloud)** | `qwen/qwen3.8-27b` | Keyring `hitl-job-engine` / `groq_api_key` (or `GROQ_API_KEY`) + `JOB_ENGINE_ENABLE_PUBLIC_LLM=true`, `JOB_ENGINE_PUBLIC_LLM_PROVIDER=groq`, `JOB_ENGINE_ENABLE_SANITIZED_CLOUD_PLANNING=true` |
+| **High-volume public JD processing** | **Gemini (Cloud)** | `gemini-3.5-flash-lite` | Keyring `hitl-job-engine` / `gemini_api_key` (or `GEMINI_API_KEY`) + `JOB_ENGINE_BULK_PUBLIC_LLM_PROVIDER=gemini` |
+| **Optional cloud backup** | **OpenRouter (`:free`)** | `meta-llama/llama-3.3-70b-instruct:free` | Keyring `hitl-job-engine` / `openrouter_api_key` (or `OPENROUTER_API_KEY`) + `JOB_ENGINE_PUBLIC_LLM_PROVIDER=openrouter` |
 
 Store API keys cleanly in Windows Credential Manager (never in git files):
 
 ```powershell
 uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine', 'groq_api_key', getpass.getpass('Groq API key: '))"
-uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine', 'openrouter_api_key', getpass.getpass('OpenRouter API key: '))"
+uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine', 'gemini_api_key', getpass.getpass('Gemini API key: '))"
 ```
 
 ## Current Milestone Status
 
 - **M0 (Foundation & Feasibility):** Complete (`init`, `health`, `sources list`, unified `app/llm/` contracts & privacy policy, redacted logging, synthetic fixtures, `playwright` + `keyring`, and local Playwright HTML fixture test).
 - **M1 (Candidate Profile Ingestion & Review):** Complete (`profile_sources` / `profile_evidence` / `profile_versions` migration `0007`, `pypdf` / `python-docx` / TXT / Markdown / transcript CSV / public portfolio URL / bounded GitHub repo ingestion, scanned-PDF detection, conflict flagging, coursework vs. employment isolation, independent per-resume coverage, and `profile import|review|snapshot|delete` CLI).
-- **M2 (LLM-Directed Browser Discovery — One Aggregator):** Complete (`discovery_runs` migration `0008`, `app/discovery/policy.py`, `app/discovery/browser.py`, `app/discovery/agent.py`, `discover --source <id>` CLI, isolated Playwright contexts, ephemeral element IDs, SSRF/host route blocking, per-source budgets, `kill_switch.flag` cancellation, and multi-page Playwright fixture + adversarial safety tests).
-- **Live Website Status:** Verified against multi-page `127.0.0.1` Playwright fixtures and `FakeLLMProvider`; real external aggregators remain disabled until configured with approved URLs and local Ollama or a configured Groq/OpenRouter key.
+- **M2 (LLM-Directed Browser Discovery — One Aggregator):** Complete (`discovery_runs` migration `0008`, `app/discovery/policy.py`, `app/discovery/browser.py`, `app/discovery/agent.py`, `discover --source <id>` CLI, isolated Playwright contexts, ephemeral element IDs, SSRF/host route blocking, per-source budgets, `kill_switch.flag` cancellation, 4-tier `Ollama` + `Groq` + `Gemini` hybrid routing, and multi-page Playwright fixture + adversarial safety tests).
+- **Live Status:** Live Groq (`qwen/qwen3.8-27b`) and Gemini (`gemini-3.5-flash-lite`) API connectivity verified from Windows Credential Manager (`keyring`); browser discovery verified against multi-page `127.0.0.1` Playwright fixtures and `FakeLLMProvider` while real external aggregators await owner-approved URLs.
 
 See [docs/PROGRESS.md](docs/PROGRESS.md) for the **M2–M6** roadmap.

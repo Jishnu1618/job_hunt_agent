@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any
 
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.I)
-_TOKEN_PREFIX_RE = re.compile(r"\b(?:gsk|sk|ghp|gho|AIza)[A-Za-z0-9_-]{8,}\b")
+_TOKEN_PREFIX_RE = re.compile(
+    r"\b(?:gsk|sk|ghp|gho|AIza)[A-Za-z0-9_-]{8,}\b|AQ\.[A-Za-z0-9._-]{8,}"
+)
 _QUERY_SECRET_RE = re.compile(r"([?&](?:api_?key|token|secret|password|auth|code)=)[^&\s]+", re.I)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 

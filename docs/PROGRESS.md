@@ -37,15 +37,17 @@ Status: M2 gate passed (`102 passed` against unit + synthetic multi-page Playwri
 - Resume variants track verified `skill_tags_json` and `evidence_ids_json` strictly from claims observed in that resume source, distinct from `master_verified_skills`.
 - M2 browser discovery launches an isolated persistent Chromium/Edge/Chrome context (`accept_downloads=False`, popups auto-closed, route handler enforcing HTTPS + approved hosts + public-IP DNS check) and binds every interactive element to an ephemeral `observation_id` so stale, hallucinated, mismatched-role, or prompt-injected navigation actions fail closed in Python.
 - M2 extracts and persists structured `Job` records (`provider="browser"`) and `DiscoveryRun` metrics (`actions_used`, `pages_visited`, `detail_reads`, `llm_calls_used`, `jobs_inserted`, `stop_reason`), keeping unapproved/disabled sources blocked until explicit `access_status="approved"`.
+- Implemented 4-tier hybrid LLM routing (`app/llm/providers.py`, `app/settings.py`, `app/llm/contracts.py`): `PRIVATE` tasks route strictly to local Ollama (`qwen3.5:4b`), `SANITIZED` browser/planning routes to `public_llm_provider` (`GroqProvider` `qwen/qwen3.8-27b`), and `PUBLIC` bulk tasks route to `bulk_public_llm_provider` (`GeminiProvider` `gemini-3.5-flash-lite` via `x-goog-api-key`). User-provided Groq and Gemini keys were migrated to Windows Credential Manager (`keyring`), verified live, and the plaintext `keys` file was removed and added to `.gitignore`.
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
-- `uv run pytest -q` — passed (`102 passed`, including 5 M2 unit/Playwright/adversarial tests in `tests/unit/test_browser_agent.py` covering stale `observation_id`, hallucinated `element_id`, host/IP SSRF blocking, embedded prompt injection, tracking-param stripping, 1-retry malformed JSON recovery, unconventional role inspection, budget exhaustion, `kill_switch.flag` cancellation, and CLI source approval gating).
+- Live connectivity check (`keyring` -> `GroqProvider` `qwen/qwen3.8-27b` & `GeminiProvider` `gemini-3.5-flash-lite`) — both returned valid structured JSON `{"ok": true}` on synthetic non-PII ping prompts.
+- `uv run pytest -q` — passed (`102 passed`, including `GeminiProvider` mocked transport, 4-tier `build_llm_provider` routing, `AQ.*` token redaction, and M2 Playwright/adversarial tests).
 - `uv run ruff check .` — passed (`All checks passed!`).
 - `uv run ruff format --check .` — passed (`77 files already formatted`).
 
 ## Known Issues & External Blockers
-- Live Ollama, Groq (`GROQ_API_KEY`), and OpenRouter (`OPENROUTER_API_KEY`) endpoints remain unverified against live APIs until the owner installs/enables local Ollama or stores free-tier cloud keys via Windows Credential Manager (`keyring`).
+- Live local Ollama (`qwen3.5:4b`) remains unverified until Ollama is installed/started on `http://127.0.0.1:11434` and `JOB_ENGINE_ENABLE_LOCAL_LLM=true` is enabled.
 - Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for a live M2 pilot.
 - Standalone Playwright Chromium binary is not downloaded in `%LOCALAPPDATA%\ms-playwright`; `launch_isolated_context` falls back cleanly to system Microsoft Edge / Google Chrome headless channels.
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.

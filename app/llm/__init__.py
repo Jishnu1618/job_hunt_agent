@@ -14,6 +14,7 @@ from app.llm.contracts import (
 )
 from app.llm.providers import (
     FakeLLMProvider,
+    GeminiProvider,
     GroqProvider,
     OllamaProvider,
     OpenRouterProvider,
@@ -23,6 +24,7 @@ from app.llm.providers import (
 __all__ = [
     "DataClassification",
     "FakeLLMProvider",
+    "GeminiProvider",
     "GroqProvider",
     "LLMMessage",
     "LLMProvider",
