@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **M4 — JD intelligence, ranking and resume recommendation** (M0, M1, M2 & M3 Complete)
-Status: M3 gate passed (`106 passed` against unit + synthetic multi-source Playwright/HTTP fixtures); ready to start M4.
+Current milestone: **M5 — Local dashboard** (M0, M1, M2, M3 & M4 Complete)
+Status: M4 gate passed (`111 passed` across unit + integration + M1–M4 fixture tests); ready to start M5.
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -23,7 +23,10 @@ Status: M3 gate passed (`106 passed` against unit + synthetic multi-source Playw
   - [x] M3.1: `0009_discovery_queues_and_intake` migration adding queue & link-verification columns on `jobs` plus `manual_intake_items`, cross-source richer-JD preservation & separate-requisition isolation (`app/discovery/dedup.py`), and priority/rotated multi-source scheduler with `60/30/10` category budgeting & failure isolation (`app/discovery/scheduler.py`)
   - [x] M3.2: Single/bulk manual URL intake, listing homepage detection (`saved_source_review` without auto-enrolling), restricted-URL preservation, copied hiring-post parser, pasted-JD intake, and `needs_link` / `needs_review` / `ready` / `archived` queue + `attach_job_link` / `merge_duplicate_jobs` / `split_possible_duplicate` helpers (`app/discovery/intake.py`, `app/cli.py`)
   - [x] M3.3: M3 gate integration & CLI tests (`tests/unit/test_m3_aggregation_and_intake.py`) across two differently structured `127.0.0.1` aggregators, an official company portal, simulated outage isolation, bulk URLs, and missing-link hiring posts
-- [ ] **M4 — JD intelligence, ranking and resume recommendation**
+- [x] **M4 — JD intelligence, ranking and resume recommendation**
+  - [x] M4.1: Structured JD extractor & `(jd_hash, extractor_version)` cache in `jd_extractions` supporting `OR` skill alternatives, graduation years, vague vs numeric experience, responsibilities & completeness (`app/jd_intelligence.py`), reused across profile/resume updates
+  - [x] M4.2: Verified M1 snapshot loader (`load_candidate_profile_from_snapshot` including coursework & projects without inventing employment experience), contextual evidence pairing & synonym labeling, range bounds `[fit_lower, fit_upper]`, `evidence_coverage`, `not_applicable` weight renormalization, queue-safe ordering, and independent `60/30/10` per-resume recommendation with runner-up & master-gap disclosure (`app/ranking.py`, `app/tracking.py`, `app/profile/review.py`, `app/profile/validator.py`)
+  - [x] M4.3: Traceable CLI filtering & export (`rank --eligibility|--queue|--min-score|--high-fit|--explain|--export json|csv` in `app/cli.py`) and M4 gate verification suite (`tests/unit/test_m4_ranking_and_jd.py`)
 - [ ] **M5 — Local dashboard**
 - [ ] **M6 — Reliability, testing and optimization**
 
@@ -42,14 +45,15 @@ Status: M3 gate passed (`106 passed` against unit + synthetic multi-source Playw
 - M2 extracts and persists structured `Job` records (`provider="browser"`) and `DiscoveryRun` metrics (`actions_used`, `pages_visited`, `detail_reads`, `llm_calls_used`, `jobs_inserted`, `stop_reason`), keeping unapproved/disabled sources blocked until explicit `access_status="approved"`.
 - Implemented 4-tier hybrid LLM routing (`app/llm/providers.py`, `app/settings.py`, `app/llm/contracts.py`): `PRIVATE` tasks route strictly to local Ollama (`qwen3.5:4b`), `SANITIZED` browser/planning routes to `public_llm_provider` (`GroqProvider` `qwen/qwen3.8-27b`), and `PUBLIC` bulk tasks route to `bulk_public_llm_provider` (`GeminiProvider` `gemini-3.5-flash-lite` via `x-goog-api-key`). User-provided Groq and Gemini keys were migrated to Windows Credential Manager (`keyring`), verified live, and the plaintext `keys` file was removed and added to `.gitignore`.
 - M3 `run_multi_source_discovery` processes pending manual intake first, schedules approved sources by `(priority, last_run_at)` rotation, redistributes unused `60/30/10` category shares cleanly, isolates source failures (preserving prior jobs and logging failed `DiscoveryRun` rows), and keeps distinct requisitions separate while preferring the richer JD across cross-source merges.
+- M4 separates JD extraction (`app/jd_intelligence.py`, cached once per `(jd_hash, prompt_version:model_id)` on `jd_extractions`) from deterministic ranking (`app/ranking.py`) so changing resumes, preferences, or verified claims reuses cached extractions without re-calling LLMs. Unknown JD factors stay provisional (`[0, weight]`) instead of becoming false blockers, explicit `not_applicable` factors on complete JDs renormalize remaining weights cleanly, and resume scoring compares only each resume's own verified `skill_tags` and `evidence_ids`.
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
 - Live connectivity check (`keyring` -> `GroqProvider` `qwen/qwen3.8-27b` & `GeminiProvider` `gemini-3.5-flash-lite`) — both returned valid structured JSON `{"ok": true}` on synthetic non-PII ping prompts.
 - Live local Ollama check (`OllamaProvider` `qwen3.5:4b` on `http://127.0.0.1:11434`) — `qwen3.5:4b` (`3.3 GB`) pulled and verified live (`{"ok": true, "skills": ["Python"]}`, `48.93s` CPU cold start, `44` prompt / `280` completion tokens).
-- `uv run pytest -q` — passed (`106 passed`, including 4 new M3 multi-source/dedup/intake/CLI tests in `tests/unit/test_m3_aggregation_and_intake.py`, M2 Playwright/adversarial tests, and M0–M1 suites).
+- `uv run pytest -q` — passed (`111 passed`, including 5 M4 JD-intelligence/interval-scoring/resume-gap/CLI-export tests in `tests/unit/test_m4_ranking_and_jd.py`, M0–M3 unit/Playwright/integration tests, and backward-compatible Phase 1C/2 tests).
 - `uv run ruff check .` — passed (`All checks passed!`).
-- `uv run ruff format --check .` — passed (`81 files already formatted`).
+- `uv run ruff format --check .` — passed (`83 files already formatted`).
 
 ## Known Issues & External Blockers
 - Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for live runs.
@@ -57,4 +61,4 @@ Status: M3 gate passed (`106 passed` against unit + synthetic multi-source Playw
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.
 
 ## Exact Next Implementation Task
-- **M4, Task 1:** Audit and extend `app/ranking.py` + `app/discovery/relevance.py` for structured LLM JD extraction cached by `(jd_hash, extractor_version)` on `jd_extractions`, skill normalization & contextual evidence pairing (`eligible` / `confirmed_ineligible` / `uncertain` without turning unknowns into hard blockers), independent per-resume scoring & recommendation against all reviewed `ProfileVersion` evidence (including coursework & projects), and traceable CLI filtering/explanation/export.
+- **M5, Task 1:** Inspect existing `app/api.py` and `frontend/` components against `JOB_DISCOVERY_RANKING_SPEC.md` §10.2 & M5 Gate, implement/update loopback FastAPI endpoints (`127.0.0.1`, Host/Origin/CSRF checks) for profile import/review/snapshot, source config, discovery run start/cancel/status, manual intake, ranked jobs + explainability + missing-link attachment + JSON/CSV export, and update the React/Vite dashboard with integration & build verification.

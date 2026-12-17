@@ -24,9 +24,7 @@ _PROMPT_VERSION = "jd_v2"
 _REQUIRED_HDR_RE = re.compile(
     r"\b(?:required|requirements|must have|minimum qualifications|qualifications)\b", re.I
 )
-_PREFERRED_HDR_RE = re.compile(
-    r"\b(?:preferred|nice to have|bonus|good to have|desired)\b", re.I
-)
+_PREFERRED_HDR_RE = re.compile(r"\b(?:preferred|nice to have|bonus|good to have|desired)\b", re.I)
 _RESP_HDR_RE = re.compile(r"\b(?:responsibilities|what you will do|role overview|duties)\b", re.I)
 _EXPERIENCE_RANGE_RE = re.compile(r"\b(\d{1,2})\s*(?:-|to)\s*(\d{1,2})\s*\+?\s*years?\b", re.I)
 _EXPERIENCE_MIN_RE = re.compile(
@@ -197,7 +195,10 @@ def extract_structured_jd_deterministic(
                 continue
             if any(p.search(line) for p in patterns):
                 if section == "preferred":
-                    if not any(canonical in grp for grp in req_groups) and canonical not in pref_skills:
+                    if (
+                        not any(canonical in grp for grp in req_groups)
+                        and canonical not in pref_skills
+                    ):
                         pref_skills.append(canonical)
                 else:
                     if canonical in pref_skills:
@@ -287,7 +288,7 @@ def get_or_extract_jd(
             if row.extractor_version.startswith(f"{_PROMPT_VERSION}:"):
                 try:
                     loaded = StructuredJDExtraction.model_validate_json(row.result_json)
-                    # Reuse cached LLM extraction across profile/resume updates without re-calling LLM.
+                    # Reuse cached LLM extraction across profile/resume updates cleanly.
                     if loaded.source != "deterministic_rules" or provider is None:
                         return _normalize_extraction(
                             loaded.model_copy(update={"source": "llm_cached"}),
@@ -306,8 +307,8 @@ def get_or_extract_jd(
                     task_name="jd_extract",
                     classification=classification,
                     system_prompt=(
-                        "Extract structured requirements strictly from the provided public JD text. "
-                        "Represent OR alternatives together in one inner list in required_skill_groups "
+                        "Extract structured requirements strictly from the provided public JD "
+                        "text. Group OR alternatives inside required_skill_groups "
                         "(e.g. [['Python', 'Java']]). Mark unknown/unstated items null/empty; "
                         "never invent requirements or guess graduation years. Set jd_complete=true "
                         "only if the JD appears to be a full vacancy description. "

@@ -36,8 +36,8 @@ class ProfileEducation(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    degree: str = Field(min_length=1)
-    graduation_year: int = Field(ge=1980, le=2050)
+    degree: str = Field(default="Unspecified", min_length=1)
+    graduation_year: int | None = Field(default=None, ge=1980, le=2050)
     field_of_study: str | None = None
 
 
@@ -98,6 +98,7 @@ class ResumeInventoryItem(BaseModel):
     local_path: str = Field(min_length=1)
     sha256: str | None = None
     skill_tags: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(default_factory=list)
     active: bool = True
 
     @field_validator("sha256")
@@ -124,6 +125,7 @@ class CandidateProfile(BaseModel):
     skills: list[ProfileSkill] = Field(default_factory=list)
     projects: list[ProfileProject] = Field(default_factory=list)
     experience: list[ProfileExperience] = Field(default_factory=list)
+    coursework: list[str] = Field(default_factory=list)
     resumes: list[ResumeInventoryItem] = Field(default_factory=list)
 
     @model_validator(mode="after")

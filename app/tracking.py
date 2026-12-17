@@ -11,6 +11,8 @@ from sqlalchemy import case, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.discovery.relevance import get_latest_relevance_facts
+from app.jd_intelligence import get_or_extract_jd
+from app.llm import LLMProvider
 from app.models import (
     Application,
     ApplicationEvent,
@@ -64,6 +66,8 @@ class RankedJobItem:
     verdict: RankingVerdict
     cache_hit: bool
     stale: bool
+    queue_state: str = "ready"
+    direct_job_url: str | None = None
 
 
 @dataclass(slots=True)
@@ -89,6 +93,8 @@ def sync_profile_resumes(session: Session, profile: CandidateProfile) -> dict[st
         if existing is not None:
             existing.active = item.active
             existing.skill_tags_json = tags_json
+            if item.evidence_ids:
+                existing.evidence_ids_json = json.dumps(item.evidence_ids)
             if item.sha256:
                 existing.sha256 = item.sha256
             existing.local_path = item.local_path
@@ -100,6 +106,7 @@ def sync_profile_resumes(session: Session, profile: CandidateProfile) -> dict[st
                 sha256=sha_val,
                 local_path=item.local_path,
                 skill_tags_json=tags_json,
+                evidence_ids_json=json.dumps(item.evidence_ids),
                 active=item.active,
             )
             session.add(row)
@@ -115,8 +122,9 @@ def rank_active_jobs(
     *,
     use_cache: bool = True,
     now: datetime | None = None,
+    provider: LLMProvider | None = None,
 ) -> list[RankedJobItem]:
-    """Score active jobs using cache keys and return deterministically ordered verdicts."""
+    """Score active jobs using extraction/score caches and return queue-safe ordered verdicts."""
     eval_now = now or datetime.now(UTC)
     inv_hash = compute_resume_inventory_hash(profile.resumes)
     results: list[RankedJobItem] = []
@@ -142,16 +150,37 @@ def rank_active_jobs(
                 verdict = RankingVerdict.model_validate_json(cached.verdict_json)
                 cache_hit = True
             else:
+                extraction = get_or_extract_jd(
+                    session,
+                    jd_text=job.jd_text,
+                    jd_hash=job.jd_hash,
+                    title=job.title,
+                    scoring_config=scoring_config,
+                    provider=provider,
+                    use_cache=use_cache,
+                )
                 rel_facts = get_latest_relevance_facts(session, job.id, job.jd_hash)
-                exp_req: list[str] | None = None
-                exp_pref: list[str] | None = None
                 if (
-                    rel_facts is not None
+                    extraction.model_id == "deterministic"
+                    and rel_facts is not None
                     and rel_facts[1].source == "llm_verified"
                     and (rel_facts[1].required_skills or rel_facts[1].preferred_skills)
                 ):
-                    exp_req = rel_facts[1].required_skills
-                    exp_pref = rel_facts[1].preferred_skills
+                    merged_groups = (
+                        [[s] for s in rel_facts[1].required_skills]
+                        if rel_facts[1].required_skills
+                        else extraction.required_skill_groups
+                    )
+                    merged_pref = list(extraction.preferred_skills)
+                    for pref in rel_facts[1].preferred_skills:
+                        if pref not in merged_pref:
+                            merged_pref.append(pref)
+                    extraction = extraction.model_copy(
+                        update={
+                            "required_skill_groups": merged_groups,
+                            "preferred_skills": merged_pref,
+                        }
+                    )
 
                 verdict = score_job(
                     JobInput(
@@ -167,8 +196,8 @@ def rank_active_jobs(
                     profile,
                     scoring_config,
                     now=eval_now,
-                    explicit_required_skills=exp_req,
-                    explicit_preferred_skills=exp_pref,
+                    extraction=extraction,
+                    queue_state=job.queue_state,
                 )
                 cache_hit = False
                 existing_same_key = session.scalar(
@@ -210,17 +239,31 @@ def rank_active_jobs(
                     verdict=verdict,
                     cache_hit=cache_hit,
                     stale=False,
+                    queue_state=job.queue_state,
+                    direct_job_url=job.direct_job_url,
                 )
             )
 
-    eligibility_order = {"eligible": 0, "needs_review": 1, "ineligible": 2}
-    results.sort(
-        key=lambda item: (
-            eligibility_order[item.verdict.eligibility],
+    def _sort_key(item: RankedJobItem) -> tuple[int, int, int, int, float, float, int]:
+        # Confirmed-ineligible cannot outrank eligible/needs_review ready items; separate queues.
+        if item.verdict.eligibility == "ineligible":
+            bucket = 2
+        elif item.queue_state == "ready":
+            bucket = 0
+        else:
+            bucket = 1
+        elig_rank = 0 if item.verdict.eligibility == "eligible" else 1
+        return (
+            bucket,
+            elig_rank,
+            -item.verdict.fit_lower,
             -item.verdict.score,
+            -item.verdict.evidence_coverage,
+            -item.verdict.factor_scores.get("freshness", 0.0),
             item.job_id,
         )
-    )
+
+    results.sort(key=_sort_key)
     return results
 
 

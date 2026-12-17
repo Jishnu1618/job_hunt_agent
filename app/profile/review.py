@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -19,6 +20,16 @@ from app.profile.ingestion import (
     fetch_github_public_repo,
     fetch_public_portfolio_url,
     parse_local_source,
+)
+from app.profile.validator import (
+    CandidateProfile,
+    ProfileEducation,
+    ProfileExperience,
+    ProfileIdentity,
+    ProfilePreferences,
+    ProfileProject,
+    ProfileSkill,
+    ResumeInventoryItem,
 )
 
 VerificationStatus = Literal["proposed", "verified", "conflicting", "rejected", "stale"]
@@ -450,3 +461,104 @@ def delete_profile_source(session_factory: sessionmaker[Session], source_id: int
             "stale_claims": stale_claims,
             "invalidated_scores": invalidated_scores,
         }
+
+
+def load_candidate_profile_from_snapshot(session: Session) -> CandidateProfile | None:
+    """Construct a CandidateProfile from the latest M1 verified ProfileVersion and Resumes."""
+    latest = session.scalar(
+        select(ProfileVersion).order_by(
+            ProfileVersion.version_number.desc(), ProfileVersion.id.desc()
+        )
+    )
+    if latest is None:
+        return None
+
+    snap = json.loads(latest.snapshot_json)
+    prefs_raw = json.loads(latest.preferences_json or "{}")
+    prefs = (
+        ProfilePreferences.model_validate(prefs_raw)
+        if isinstance(prefs_raw, dict)
+        else ProfilePreferences()
+    )
+
+    grad_year: int | None = None
+    degree = "Unspecified"
+    for edu in snap.get("education", []):
+        val = str(edu.get("value") or "")
+        if val and degree == "Unspecified":
+            degree = val
+        m = re.search(r"\b(20\d{2}|19\d{2})\b", val)
+        if m and grad_year is None:
+            yr = int(m.group(1))
+            if 1980 <= yr <= 2050:
+                grad_year = yr
+
+    skills = [
+        ProfileSkill(
+            name=str(sk["name"]),
+            level="ready",
+            evidence=[f"e{eid}" for eid in sk.get("evidence_ids", [])],
+        )
+        for sk in snap.get("skills", [])
+        if isinstance(sk, dict) and sk.get("name")
+    ]
+    all_verified_skill_names = [sk.name for sk in skills]
+
+    projects = [
+        ProfileProject(
+            id=f"proj_{idx}",
+            title=str(title),
+            skills=all_verified_skill_names,
+            summary=str(title),
+        )
+        for idx, title in enumerate(snap.get("projects", []), start=1)
+    ]
+
+    # Only verified employment/internship claims populate ProfileExperience (never coursework).
+    experiences: list[ProfileExperience] = []
+    for idx, exp in enumerate(snap.get("experience", []), start=1):
+        if not isinstance(exp, dict):
+            continue
+        if exp.get("context") not in {"employment", "internship"}:
+            continue
+        experiences.append(
+            ProfileExperience(
+                id=f"exp_{idx}",
+                company="Verified Experience",
+                title=str(exp.get("value") or "Experience"),
+                months=6,
+                skills=all_verified_skill_names,
+            )
+        )
+
+    coursework = [str(c) for c in snap.get("coursework", []) if str(c).strip()]
+
+    resumes_rows = session.scalars(
+        select(Resume).where(Resume.active.is_(True)).order_by(Resume.label, Resume.version)
+    ).all()
+    resume_items = [
+        ResumeInventoryItem(
+            id=f"{res.label}_{res.version}",
+            label=res.label,
+            version=res.version,
+            local_path=res.local_path,
+            sha256=res.sha256 if len(res.sha256) == 64 else None,
+            skill_tags=json.loads(res.skill_tags_json or "[]"),
+            evidence_ids=json.loads(res.evidence_ids_json or "[]"),
+            active=res.active,
+        )
+        for res in resumes_rows
+    ]
+
+    return CandidateProfile(
+        schema_version=1,
+        profile_version=latest.version_number,
+        identity=ProfileIdentity(name="Local Candidate", email="local@verified.invalid"),
+        education=ProfileEducation(degree=degree, graduation_year=grad_year),
+        preferences=prefs,
+        skills=skills,
+        projects=projects,
+        experience=experiences,
+        coursework=coursework,
+        resumes=resume_items,
+    )

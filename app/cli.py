@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,7 +38,7 @@ from app.discovery.search import RefinementBudget, run_bounded_discovery
 from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
 from app.llm import ProviderUnavailableError, build_llm_provider
 from app.models import Resume
-from app.profile import validate_profile_file
+from app.profile import load_candidate_profile_from_snapshot, validate_profile_file
 from app.profile.ingestion import SourceType
 from app.profile.review import (
     build_verified_profile_snapshot,
@@ -837,6 +839,81 @@ def _handle_jobs_split(settings: AppSettings, job_id: int) -> int:
         engine.dispose()
 
 
+def _export_ranked_results(ranked: list, export_path: Path) -> None:
+    export_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for item in ranked:
+        v = item.verdict
+        rows.append(
+            {
+                "job_id": item.job_id,
+                "title": item.title,
+                "company": item.company,
+                "location": item.location,
+                "eligibility": v.eligibility,
+                "fit_score": v.score,
+                "fit_lower": v.fit_lower,
+                "fit_upper": v.fit_upper,
+                "evidence_coverage": v.evidence_coverage,
+                "score_status": v.score_status,
+                "high_fit": v.high_fit,
+                "matched_skills": v.matched_skills,
+                "missing_required_skills": v.missing_required_skills,
+                "unknown_requirements": v.unknowns,
+                "missing_preferred_skills": v.missing_preferred_skills,
+                "hard_blockers": v.hard_blockers,
+                "evidence_pairs": [p.model_dump(mode="json") for p in v.evidence_pairs],
+                "synonym_matches": v.synonym_matches,
+                "recommended_resume_id": v.recommended_resume_id,
+                "runner_up_resume_id": v.runner_up_resume_id,
+                "missing_from_recommended_resume": v.missing_from_recommended_resume,
+                "resume_scores": v.resume_scores,
+                "queue": item.queue_state,
+                "source_url": item.canonical_url,
+                "job_url": item.direct_job_url,
+                "rationale": v.rationale,
+            }
+        )
+
+    if export_path.suffix.lower() == ".csv":
+        fieldnames = [
+            "job_id",
+            "company",
+            "title",
+            "location",
+            "eligibility",
+            "queue",
+            "fit_lower",
+            "fit_score",
+            "fit_upper",
+            "evidence_coverage",
+            "score_status",
+            "high_fit",
+            "recommended_resume_id",
+            "runner_up_resume_id",
+            "matched_skills",
+            "missing_required_skills",
+            "unknown_requirements",
+            "job_url",
+            "rationale",
+        ]
+        with export_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(
+                    {
+                        **{k: row[k] for k in fieldnames},
+                        "matched_skills": "; ".join(row["matched_skills"]),
+                        "missing_required_skills": "; ".join(row["missing_required_skills"]),
+                        "unknown_requirements": "; ".join(row["unknown_requirements"]),
+                    }
+                )
+        return
+
+    export_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+
+
 def _handle_rank(settings: AppSettings, args: argparse.Namespace) -> int:
     profile_path = args.profile.resolve() if args.profile is not None else settings.profile_path
     scoring_path = (
@@ -844,16 +921,6 @@ def _handle_rank(settings: AppSettings, args: argparse.Namespace) -> int:
         if args.scoring is not None
         else (settings.config_dir / "scoring.yaml")
     )
-    if profile_path is None:
-        print("Rank FAILED: profile_path is not configured.")
-        return 1
-
-    validation = validate_profile_file(profile_path, resumes_dir=settings.resumes_dir)
-    if not validation.valid or validation.profile is None:
-        for err in validation.errors:
-            print(f"ERROR: {err}")
-        print("Rank FAILED: invalid profile.")
-        return 1
 
     if not scoring_path.is_file():
         print(f"Rank FAILED: scoring config not found at {scoring_path}")
@@ -867,27 +934,90 @@ def _handle_rank(settings: AppSettings, args: argparse.Namespace) -> int:
         return 1
 
     try:
+        active_profile = None
+        if profile_path is not None and profile_path.is_file():
+            validation = validate_profile_file(profile_path, resumes_dir=settings.resumes_dir)
+            if not validation.valid or validation.profile is None:
+                for err in validation.errors:
+                    print(f"ERROR: {err}")
+                print("Rank FAILED: invalid profile.")
+                return 1
+            active_profile = validation.profile
+        else:
+            with factory() as session:
+                active_profile = load_candidate_profile_from_snapshot(session)
+
+        if active_profile is None:
+            print(
+                "Rank FAILED: neither profile.json nor a verified ProfileVersion snapshot exists."
+            )
+            return 1
+
+        llm_provider = None
+        if getattr(args, "use_llm", False):
+            try:
+                llm_provider = build_llm_provider(settings, classification="PUBLIC")
+            except ProviderUnavailableError:
+                llm_provider = None
+
         ranked = rank_active_jobs(
             factory,
-            validation.profile,
+            active_profile,
             scoring_cfg,
             use_cache=not args.no_cache,
+            provider=llm_provider,
         )
     finally:
         engine.dispose()
 
+    if args.eligibility:
+        ranked = [item for item in ranked if item.verdict.eligibility == args.eligibility]
+    if args.queue:
+        ranked = [item for item in ranked if item.queue_state == args.queue]
+    if args.min_score is not None:
+        ranked = [item for item in ranked if item.verdict.score >= args.min_score]
+    if args.high_fit:
+        ranked = [item for item in ranked if item.verdict.high_fit]
+
+    if args.export is not None:
+        _export_ranked_results(ranked, args.export.resolve())
+        print(f"Exported {len(ranked)} ranked job(s) to {args.export}.")
+
     if not ranked:
-        print("No active jobs to rank.")
+        print("No active jobs match the selected ranking filters.")
         return 0
 
     for item in ranked:
         v = item.verdict
         resume_txt = v.recommended_resume_id or "manual_select"
         cache_txt = "cached" if item.cache_hit else "fresh"
+        fit_tag = " [HIGH_FIT]" if v.high_fit else ""
         print(
-            f"#{item.job_id} [{v.eligibility}] score={v.score} ({cache_txt}) "
-            f"{item.title} @ {item.company} | resume={resume_txt} | {v.rationale}"
+            f"#{item.job_id} [{v.eligibility} | {item.queue_state}]{fit_tag} "
+            f"score={v.score} range=[{v.fit_lower}-{v.fit_upper}] cov={v.evidence_coverage:.0%} "
+            f"({cache_txt}) {item.title} @ {item.company} | resume={resume_txt} | {v.rationale}"
         )
+        if args.explain:
+            if v.matched_skills:
+                print(f"   matched: {', '.join(v.matched_skills)}")
+            if v.evidence_pairs:
+                pairs_txt = ", ".join(
+                    f"{p.requirement}[{p.match_state}]<-{p.candidate_evidence_ids}"
+                    for p in v.evidence_pairs
+                )
+                print(f"   evidence: {pairs_txt}")
+            if v.synonym_matches:
+                print(f"   aliases: {', '.join(v.synonym_matches)}")
+            if v.runner_up_resume_id:
+                print(
+                    f"   resumes: recommended={v.recommended_resume_id}, "
+                    f"runner_up={v.runner_up_resume_id}, scores={v.resume_scores}"
+                )
+            if v.missing_from_recommended_resume:
+                print(
+                    "   missing_from_recommended_resume: "
+                    f"{', '.join(v.missing_from_recommended_resume)}"
+                )
     return 0
 
 
@@ -1055,6 +1185,21 @@ def build_parser() -> argparse.ArgumentParser:
     rank_parser.add_argument("--profile", type=Path, default=None)
     rank_parser.add_argument("--scoring", type=Path, default=None)
     rank_parser.add_argument("--no-cache", action="store_true")
+    rank_parser.add_argument("--use-llm", action="store_true")
+    rank_parser.add_argument(
+        "--eligibility",
+        choices=["eligible", "needs_review", "ineligible"],
+        default=None,
+    )
+    rank_parser.add_argument(
+        "--queue",
+        choices=sorted(VALID_QUEUE_STATES),
+        default=None,
+    )
+    rank_parser.add_argument("--min-score", type=int, default=None)
+    rank_parser.add_argument("--high-fit", action="store_true")
+    rank_parser.add_argument("--explain", action="store_true")
+    rank_parser.add_argument("--export", type=Path, default=None)
 
     jobs_parser = subparsers.add_parser("jobs", help="Inspect and triage discovered jobs")
     jobs_sub = jobs_parser.add_subparsers(dest="jobs_command", required=True)
