@@ -60,6 +60,7 @@ class Job(Base):
         Index("ix_jobs_triage_status", "triage_status"),
         Index("ix_jobs_company_req", "company", "requisition_id"),
         Index("ix_jobs_canonical_url", "canonical_url"),
+        Index("ix_jobs_queue_state", "queue_state"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -85,6 +86,14 @@ class Job(Base):
     possible_duplicate_of_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
     )
+    queue_state: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
+    direct_job_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    post_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    link_verification_state: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="unverified"
+    )
+    missing_fields_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
 
     sources: Mapped[list[JobSource]] = relationship(
         back_populates="job", cascade="all, delete-orphan"
@@ -404,3 +413,25 @@ class ProfileVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class ManualIntakeItem(Base):
+    """Queue and audit log of owner-submitted URLs, bulk lists, pasted JDs, and hiring posts."""
+
+    __tablename__ = "manual_intake_items"
+    __table_args__ = (Index("ix_manual_intake_status", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    input_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    detected_category: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    job_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

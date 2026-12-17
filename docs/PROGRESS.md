@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **M3 — Multi-source aggregation and manual intake** (M0, M1 & M2 Complete)
-Status: M2 gate passed (`102 passed` against unit + synthetic multi-page Playwright fixtures); ready to start M3 pending optional owner-approved live aggregator URL / LLM credentials for live M2 pilot.
+Current milestone: **M4 — JD intelligence, ranking and resume recommendation** (M0, M1, M2 & M3 Complete)
+Status: M3 gate passed (`106 passed` against unit + synthetic multi-source Playwright/HTTP fixtures); ready to start M4.
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -19,7 +19,10 @@ Status: M2 gate passed (`102 passed` against unit + synthetic multi-page Playwri
 - [x] **M2 — Browser discovery vertical slice (one aggregator)**
   - [x] M2.1: Playwright bounded DOM observation (`observe_bounded`), ephemeral `data-hitl-obs-id` mapping, typed `BrowserActionProposal` contract (`observe`, `search`, `select_filter`, `open_listing`, `scroll`, `next_page`, `back`, `expand_description`, `extract_jobs`, `finish`, `needs_human`), tracking-parameter stripping, SSRF/allowed-hosts route blocking, `kill_switch.flag` cancellation & per-source budgets (`app/discovery/policy.py`, `app/discovery/browser.py`)
   - [x] M2.2: Reusable LLM-directed observe/reason/act/extract discovery loop (`app/discovery/agent.py`), `DiscoveryRun` ORM + migration `0008_discovery_runs`, `discover --source <id>` CLI (`app/cli.py`), and synthetic multi-page `127.0.0.1` Playwright + adversarial safety tests (`tests/unit/test_browser_agent.py`)
-- [ ] **M3 — Multi-source aggregation and manual intake**
+- [x] **M3 — Multi-source aggregation and manual intake**
+  - [x] M3.1: `0009_discovery_queues_and_intake` migration adding queue & link-verification columns on `jobs` plus `manual_intake_items`, cross-source richer-JD preservation & separate-requisition isolation (`app/discovery/dedup.py`), and priority/rotated multi-source scheduler with `60/30/10` category budgeting & failure isolation (`app/discovery/scheduler.py`)
+  - [x] M3.2: Single/bulk manual URL intake, listing homepage detection (`saved_source_review` without auto-enrolling), restricted-URL preservation, copied hiring-post parser, pasted-JD intake, and `needs_link` / `needs_review` / `ready` / `archived` queue + `attach_job_link` / `merge_duplicate_jobs` / `split_possible_duplicate` helpers (`app/discovery/intake.py`, `app/cli.py`)
+  - [x] M3.3: M3 gate integration & CLI tests (`tests/unit/test_m3_aggregation_and_intake.py`) across two differently structured `127.0.0.1` aggregators, an official company portal, simulated outage isolation, bulk URLs, and missing-link hiring posts
 - [ ] **M4 — JD intelligence, ranking and resume recommendation**
 - [ ] **M5 — Local dashboard**
 - [ ] **M6 — Reliability, testing and optimization**
@@ -38,19 +41,20 @@ Status: M2 gate passed (`102 passed` against unit + synthetic multi-page Playwri
 - M2 browser discovery launches an isolated persistent Chromium/Edge/Chrome context (`accept_downloads=False`, popups auto-closed, route handler enforcing HTTPS + approved hosts + public-IP DNS check) and binds every interactive element to an ephemeral `observation_id` so stale, hallucinated, mismatched-role, or prompt-injected navigation actions fail closed in Python.
 - M2 extracts and persists structured `Job` records (`provider="browser"`) and `DiscoveryRun` metrics (`actions_used`, `pages_visited`, `detail_reads`, `llm_calls_used`, `jobs_inserted`, `stop_reason`), keeping unapproved/disabled sources blocked until explicit `access_status="approved"`.
 - Implemented 4-tier hybrid LLM routing (`app/llm/providers.py`, `app/settings.py`, `app/llm/contracts.py`): `PRIVATE` tasks route strictly to local Ollama (`qwen3.5:4b`), `SANITIZED` browser/planning routes to `public_llm_provider` (`GroqProvider` `qwen/qwen3.8-27b`), and `PUBLIC` bulk tasks route to `bulk_public_llm_provider` (`GeminiProvider` `gemini-3.5-flash-lite` via `x-goog-api-key`). User-provided Groq and Gemini keys were migrated to Windows Credential Manager (`keyring`), verified live, and the plaintext `keys` file was removed and added to `.gitignore`.
+- M3 `run_multi_source_discovery` processes pending manual intake first, schedules approved sources by `(priority, last_run_at)` rotation, redistributes unused `60/30/10` category shares cleanly, isolates source failures (preserving prior jobs and logging failed `DiscoveryRun` rows), and keeps distinct requisitions separate while preferring the richer JD across cross-source merges.
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
 - Live connectivity check (`keyring` -> `GroqProvider` `qwen/qwen3.8-27b` & `GeminiProvider` `gemini-3.5-flash-lite`) — both returned valid structured JSON `{"ok": true}` on synthetic non-PII ping prompts.
-- `uv run pytest -q` — passed (`102 passed`, including `GeminiProvider` mocked transport, 4-tier `build_llm_provider` routing, `AQ.*` token redaction, and M2 Playwright/adversarial tests).
+- Live local Ollama check (`OllamaProvider` `qwen3.5:4b` on `http://127.0.0.1:11434`) — `qwen3.5:4b` (`3.3 GB`) pulled and verified live (`{"ok": true, "skills": ["Python"]}`, `48.93s` CPU cold start, `44` prompt / `280` completion tokens).
+- `uv run pytest -q` — passed (`106 passed`, including 4 new M3 multi-source/dedup/intake/CLI tests in `tests/unit/test_m3_aggregation_and_intake.py`, M2 Playwright/adversarial tests, and M0–M1 suites).
 - `uv run ruff check .` — passed (`All checks passed!`).
-- `uv run ruff format --check .` — passed (`77 files already formatted`).
+- `uv run ruff format --check .` — passed (`81 files already formatted`).
 
 ## Known Issues & External Blockers
-- Live local Ollama (`qwen3.5:4b`) remains unverified until Ollama is installed/started on `http://127.0.0.1:11434` and `JOB_ENGINE_ENABLE_LOCAL_LLM=true` is enabled.
-- Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for a live M2 pilot.
+- Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for live runs.
 - Standalone Playwright Chromium binary is not downloaded in `%LOCALAPPDATA%\ms-playwright`; `launch_isolated_context` falls back cleanly to system Microsoft Edge / Google Chrome headless channels.
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.
 
 ## Exact Next Implementation Task
-- **M3, Task 1:** Implement priority-ordered multi-source scheduling, bulk manual URL/text import, hiring-post intake preserving incomplete items without a direct job link in a manual-link resolution review queue (`review_queue`), and official company career portal + cross-source URL/company+title deduplication tests.
+- **M4, Task 1:** Audit and extend `app/ranking.py` + `app/discovery/relevance.py` for structured LLM JD extraction cached by `(jd_hash, extractor_version)` on `jd_extractions`, skill normalization & contextual evidence pairing (`eligible` / `confirmed_ineligible` / `uncertain` without turning unknowns into hard blockers), independent per-resume scoring & recommendation against all reviewed `ProfileVersion` evidence (including coursework & projects), and traceable CLI filtering/explanation/export.

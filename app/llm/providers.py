@@ -95,8 +95,9 @@ class OllamaProvider:
         payload = {
             "model": chosen_model,
             "stream": False,
+            "think": False,
             "format": "json",
-            "options": {"num_predict": request.max_tokens},
+            "options": {"num_predict": request.max_tokens, "temperature": 0.1},
             "messages": [
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": request.user_prompt},

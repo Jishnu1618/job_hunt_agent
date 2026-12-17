@@ -17,9 +17,21 @@ from sqlalchemy import select
 from app.backup import create_backup
 from app.db import create_session_factory, create_sqlite_engine, sqlite_url_for_path
 from app.discovery.agent import run_browser_discovery
+from app.discovery.intake import (
+    VALID_QUEUE_STATES,
+    attach_job_link,
+    intake_bulk_urls,
+    intake_hiring_post,
+    intake_pasted_jd,
+    list_queue_jobs,
+    merge_duplicate_jobs,
+    split_possible_duplicate,
+)
 from app.discovery.manual import UnsafeUrlError
 from app.discovery.planner import get_or_build_search_plan, preview_search_profile_payload
+from app.discovery.policy import PolicyViolationError
 from app.discovery.relevance import screen_active_jobs
+from app.discovery.scheduler import run_multi_source_discovery
 from app.discovery.search import RefinementBudget, run_bounded_discovery
 from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
 from app.llm import ProviderUnavailableError, build_llm_provider
@@ -359,6 +371,68 @@ def _handle_browser_discover(
     return 1 if report.status == "failed" else 0
 
 
+def _handle_multi_source_discover(
+    settings: AppSettings,
+    *,
+    sources_path: Path | None,
+    headless: bool,
+) -> int:
+    target = sources_path.resolve() if sources_path is not None else settings.sources_path
+    if target is None or not target.is_file():
+        print(f"Multi-source discovery FAILED: sources config not found at {target}.")
+        return 1
+    raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    cfg = SourcesFileConfig.model_validate(raw)
+
+    if settings.profile_path is None or not settings.profile_path.is_file():
+        print("Multi-source discovery FAILED: profile_path is missing.")
+        return 1
+    validation = validate_profile_file(settings.profile_path, resumes_dir=settings.resumes_dir)
+    if not validation.valid or validation.profile is None:
+        print("Multi-source discovery FAILED: invalid profile.")
+        return 1
+
+    try:
+        provider = build_llm_provider(settings, classification="SANITIZED")
+    except ProviderUnavailableError:
+        provider = None
+
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Multi-source discovery FAILED: {exc}")
+        return 1
+
+    try:
+        report = run_multi_source_discovery(
+            settings=settings,
+            session_factory=factory,
+            sources_cfg=cfg,
+            profile=validation.profile,
+            provider=provider,
+            headless=headless,
+        )
+    finally:
+        engine.dispose()
+
+    print(
+        f"Multi-source discovery complete: manual_processed={report.manual_items_processed}, "
+        f"attempted={report.sources_attempted}, succeeded={report.sources_succeeded}, "
+        f"failed={report.sources_failed}, inserted={report.total_jobs_inserted}, "
+        f"updated={report.total_jobs_updated}, attached={report.total_sources_attached}, "
+        f"stop_reason={report.stopped_reason}"
+    )
+    for outcome in report.outcomes:
+        print(
+            f"- {outcome.source_id} [P{outcome.priority}, {outcome.kind}, {outcome.access_mode}]: "
+            f"status={outcome.status}, inserted={outcome.jobs_inserted}, "
+            f"updated={outcome.jobs_updated}, reason={outcome.stop_reason}"
+        )
+    if report.sources_attempted > 0 and report.sources_succeeded == 0:
+        return 1
+    return 0
+
+
 def _handle_discover(
     settings: AppSettings,
     targets_path: Path | None,
@@ -369,7 +443,14 @@ def _handle_discover(
     source_id: str | None = None,
     sources_path: Path | None = None,
     headless: bool = True,
+    run_all_sources: bool = False,
 ) -> int:
+    if run_all_sources:
+        return _handle_multi_source_discover(
+            settings,
+            sources_path=sources_path,
+            headless=headless,
+        )
     if source_id is not None:
         return _handle_browser_discover(
             settings,
@@ -598,6 +679,164 @@ def _handle_jobs_triage(settings: AppSettings, job_id: int, status: str) -> int:
     return 0
 
 
+def _handle_intake(settings: AppSettings, args: argparse.Namespace) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Intake FAILED: {exc}")
+        return 1
+
+    try:
+        with factory.begin() as session:
+            if args.intake_command == "urls":
+                chunks: list[str] = list(args.url or [])
+                if args.urls_file is not None:
+                    chunks.append(args.urls_file.read_text(encoding="utf-8"))
+                raw_text = "\n".join(chunks).strip()
+                if not raw_text:
+                    print("Intake FAILED: supply --url or --urls-file.")
+                    return 1
+                bulk = intake_bulk_urls(session, raw_text)
+                print(
+                    f"URL intake complete: submitted={bulk.submitted_count}, "
+                    f"jobs={bulk.jobs_created_or_updated}, "
+                    f"source_reviews={bulk.saved_source_reviews}, "
+                    f"restricted={bulk.restricted_count}"
+                )
+                return 0
+
+            if args.intake_command == "post":
+                raw_post = (
+                    args.file.read_text(encoding="utf-8") if args.file is not None else args.text
+                )
+                if not raw_post or not raw_post.strip():
+                    print("Intake FAILED: supply --text or --file.")
+                    return 1
+                res = intake_hiring_post(
+                    session,
+                    text=raw_post,
+                    post_url=args.post_url,
+                    company=args.company,
+                    title=args.title,
+                    location=args.location,
+                )
+                print(
+                    f"Hiring post imported: intake_id={res.intake_id}, job_id={res.job_id}, "
+                    f"queue_state={res.queue_state}"
+                )
+                return 0
+
+            if args.intake_command == "paste":
+                raw_jd = (
+                    args.jd_file.read_text(encoding="utf-8")
+                    if args.jd_file is not None
+                    else args.jd_text
+                )
+                if not raw_jd or not raw_jd.strip():
+                    print("Intake FAILED: supply --jd-text or --jd-file.")
+                    return 1
+                res = intake_pasted_jd(
+                    session,
+                    company=args.company,
+                    title=args.title,
+                    jd_text=raw_jd,
+                    direct_job_url=args.url,
+                    location=args.location,
+                )
+                print(
+                    f"Pasted JD imported: intake_id={res.intake_id}, job_id={res.job_id}, "
+                    f"queue_state={res.queue_state}"
+                )
+                return 0
+    except (OSError, PolicyViolationError, ValueError) as exc:
+        print(f"Intake FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+    return 1
+
+
+def _handle_jobs_queue(settings: AppSettings, args: argparse.Namespace) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Queue query FAILED: {exc}")
+        return 1
+
+    try:
+        with factory() as session:
+            jobs = list_queue_jobs(session, queue_state=args.state, limit=args.limit)
+            if not jobs:
+                print("No jobs in selected queue.")
+                return 0
+            for job in jobs:
+                link_info = job.direct_job_url or job.post_url or "(missing link)"
+                print(
+                    f"#{job.id} [{job.queue_state}] {job.company} — {job.title} | "
+                    f"link={link_info} ({job.link_verification_state})"
+                )
+            return 0
+    finally:
+        engine.dispose()
+
+
+def _handle_jobs_attach_link(settings: AppSettings, job_id: int, url: str) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Attach link FAILED: {exc}")
+        return 1
+    try:
+        with factory.begin() as session:
+            job = attach_job_link(session, job_id, url)
+            print(
+                f"Attached link to job #{job.id}: direct_job_url={job.direct_job_url}, "
+                f"queue_state={job.queue_state}"
+            )
+            return 0
+    except (LookupError, PolicyViolationError) as exc:
+        print(f"Attach link FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+
+def _handle_jobs_merge(settings: AppSettings, keep_id: int, dup_id: int) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Merge FAILED: {exc}")
+        return 1
+    try:
+        with factory.begin() as session:
+            keep = merge_duplicate_jobs(session, keep_job_id=keep_id, duplicate_job_id=dup_id)
+            print(f"Merged duplicate #{dup_id} into #{keep.id} ({keep.company} — {keep.title}).")
+            return 0
+    except (LookupError, ValueError) as exc:
+        print(f"Merge FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+
+def _handle_jobs_split(settings: AppSettings, job_id: int) -> int:
+    try:
+        engine, factory = _session_factory_for(settings)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Split FAILED: {exc}")
+        return 1
+    try:
+        with factory.begin() as session:
+            job = split_possible_duplicate(session, job_id)
+            print(f"Cleared possible_duplicate flag on job #{job.id}.")
+            return 0
+    except LookupError as exc:
+        print(f"Split FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+
+
 def _handle_rank(settings: AppSettings, args: argparse.Namespace) -> int:
     profile_path = args.profile.resolve() if args.profile is not None else settings.profile_path
     scoring_path = (
@@ -766,8 +1005,9 @@ def build_parser() -> argparse.ArgumentParser:
     backup_parser.add_argument("--no-verify", action="store_true")
 
     discover_parser = subparsers.add_parser(
-        "discover", help="Run LLM browser discovery (--source) or ATS board fetch"
+        "discover", help="Run LLM browser discovery (--source / --all) or ATS board fetch"
     )
+    discover_parser.add_argument("--all", action="store_true", help="Run M3 multi-source scheduler")
     discover_parser.add_argument("--source", default=None, help="Source ID from sources.yaml")
     discover_parser.add_argument("--sources", type=Path, default=None)
     discover_parser.add_argument("--headed", action="store_true", help="Show browser window")
@@ -784,6 +1024,32 @@ def build_parser() -> argparse.ArgumentParser:
     import_parser.add_argument("--jd-text", default=None)
     import_parser.add_argument("--jd-file", type=Path, default=None)
     import_parser.add_argument("--location", default=None)
+
+    intake_parser = subparsers.add_parser(
+        "intake", help="Import bulk URLs, hiring posts, or pasted job descriptions"
+    )
+    intake_sub = intake_parser.add_subparsers(dest="intake_command", required=True)
+    intake_urls_p = intake_sub.add_parser("urls", help="Import one or many job/source URLs")
+    intake_urls_p.add_argument("--url", action="append", default=[])
+    intake_urls_p.add_argument("--urls-file", type=Path, default=None)
+
+    intake_post_p = intake_sub.add_parser(
+        "post", help="Import copied hiring post (supports missing-link queue)"
+    )
+    intake_post_p.add_argument("--text", default=None)
+    intake_post_p.add_argument("--file", type=Path, default=None)
+    intake_post_p.add_argument("--post-url", default=None)
+    intake_post_p.add_argument("--company", default=None)
+    intake_post_p.add_argument("--title", default=None)
+    intake_post_p.add_argument("--location", default=None)
+
+    intake_paste_p = intake_sub.add_parser("paste", help="Import pasted JD text")
+    intake_paste_p.add_argument("--company", required=True)
+    intake_paste_p.add_argument("--title", required=True)
+    intake_paste_p.add_argument("--jd-text", default=None)
+    intake_paste_p.add_argument("--jd-file", type=Path, default=None)
+    intake_paste_p.add_argument("--url", default=None)
+    intake_paste_p.add_argument("--location", default=None)
 
     rank_parser = subparsers.add_parser("rank", help="Deterministically rank active jobs")
     rank_parser.add_argument("--profile", type=Path, default=None)
@@ -817,6 +1083,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     skip_parser = jobs_sub.add_parser("skip", help="Mark a job SKIPPED")
     skip_parser.add_argument("job_id", type=int)
+
+    queue_parser = jobs_sub.add_parser("queue", help="List jobs in discovery queues")
+    queue_parser.add_argument("--state", choices=sorted(VALID_QUEUE_STATES), default=None)
+    queue_parser.add_argument("--limit", type=int, default=50)
+
+    attach_parser = jobs_sub.add_parser(
+        "attach-link", help="Attach validated HTTPS link to a needs_link/incomplete job"
+    )
+    attach_parser.add_argument("job_id", type=int)
+    attach_parser.add_argument("--url", required=True)
+
+    merge_parser = jobs_sub.add_parser("merge", help="Merge duplicate job into canonical job")
+    merge_parser.add_argument("keep_id", type=int)
+    merge_parser.add_argument("dup_id", type=int)
+
+    split_parser = jobs_sub.add_parser(
+        "split-duplicate", help="Clear possible_duplicate flag on separate requisition"
+    )
+    split_parser.add_argument("job_id", type=int)
 
     apps_parser = subparsers.add_parser("applications", help="Track confirmed applications")
     apps_sub = apps_parser.add_subparsers(dest="applications_command", required=True)
@@ -878,7 +1163,10 @@ def main(
             source_id=args.source,
             sources_path=args.sources,
             headless=not bool(args.headed),
+            run_all_sources=bool(args.all),
         )
+    if args.command == "intake":
+        return _handle_intake(active_settings, args)
     if args.command == "import-job":
         return _handle_import_job(active_settings, args)
     if args.command == "rank":
@@ -892,6 +1180,14 @@ def main(
             return _handle_jobs_triage(active_settings, args.job_id, "SHORTLISTED")
         if args.jobs_command == "skip":
             return _handle_jobs_triage(active_settings, args.job_id, "SKIPPED")
+        if args.jobs_command == "queue":
+            return _handle_jobs_queue(active_settings, args)
+        if args.jobs_command == "attach-link":
+            return _handle_jobs_attach_link(active_settings, args.job_id, args.url)
+        if args.jobs_command == "merge":
+            return _handle_jobs_merge(active_settings, args.keep_id, args.dup_id)
+        if args.jobs_command == "split-duplicate":
+            return _handle_jobs_split(active_settings, args.job_id)
     if args.command == "applications" and args.applications_command == "record":
         return _handle_applications_record(active_settings, args, prompt_fn=prompt_fn)
 

@@ -117,6 +117,12 @@ class NormalizedJob(BaseModel):
     remote_type: RemoteType = "unknown"
     salary_text: str | None = None
     sponsorship: bool | None = None
+    source_kind: str = "unknown"
+    post_url: str | None = None
+    direct_job_url: str | None = None
+    queue_state: str = "ready"
+    link_verification_state: str = "unverified"
+    missing_fields: list[str] = Field(default_factory=list)
 
 
 class AdapterCapabilities(BaseModel):

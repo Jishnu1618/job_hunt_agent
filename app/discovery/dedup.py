@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 
@@ -74,25 +75,40 @@ def _find_possible_duplicate(session: Session, candidate: NormalizedJob) -> int 
     return None
 
 
-def _update_job_fields(job: Job, incoming: NormalizedJob) -> None:
+def _update_job_fields(
+    job: Job, incoming: NormalizedJob, *, prefer_richer_jd: bool = False
+) -> None:
     job.company = incoming.company
     job.title = incoming.title
-    job.location = incoming.location
+    if incoming.location:
+        job.location = incoming.location
     if incoming.canonical_url:
         job.canonical_url = incoming.canonical_url
+    if incoming.direct_job_url and not job.direct_job_url:
+        job.direct_job_url = incoming.direct_job_url
+        if job.queue_state == "needs_link" and len(job.jd_text.strip()) >= 40:
+            job.queue_state = "ready"
+    if incoming.post_url and not job.post_url:
+        job.post_url = incoming.post_url
     if incoming.requisition_id:
         job.requisition_id = incoming.requisition_id
     if incoming.jd_text and incoming.jd_hash != job.jd_hash:
-        job.jd_text = incoming.jd_text
-        job.jd_hash = incoming.jd_hash
+        if not prefer_richer_jd or len(incoming.jd_text.strip()) >= len(job.jd_text.strip()):
+            job.jd_text = incoming.jd_text
+            job.jd_hash = incoming.jd_hash
     if incoming.posted_at is not None and job.posted_at is None:
         job.posted_at = incoming.posted_at
     job.last_seen_at = incoming.observed_at
-    job.remote_type = incoming.remote_type
+    if incoming.remote_type != "unknown" or job.remote_type == "unknown":
+        job.remote_type = incoming.remote_type
     if incoming.salary_text is not None:
         job.salary_text = incoming.salary_text
     if incoming.sponsorship is not None:
         job.sponsorship = incoming.sponsorship
+    if job.link_verification_state in {"missing", "unverified"} and (
+        incoming.link_verification_state == "verified"
+    ):
+        job.link_verification_state = "verified"
     job.active = True
 
 
@@ -146,7 +162,7 @@ def upsert_normalized_job(session: Session, incoming: NormalizedJob, summary: Up
 
     cross_job = _find_trusted_cross_source_job(session, incoming)
     if cross_job is not None:
-        _update_job_fields(cross_job, incoming)
+        _update_job_fields(cross_job, incoming, prefer_richer_jd=True)
         session.add(
             JobSource(
                 job_id=cross_job.id,
@@ -160,9 +176,11 @@ def upsert_normalized_job(session: Session, incoming: NormalizedJob, summary: Up
             )
         )
         summary.attached_sources += 1
+        session.flush()
         return cross_job
 
     possible_dup_id = _find_possible_duplicate(session, incoming)
+    direct_url = incoming.direct_job_url or incoming.canonical_url
     new_job = Job(
         company=incoming.company,
         title=incoming.title,
@@ -180,6 +198,12 @@ def upsert_normalized_job(session: Session, incoming: NormalizedJob, summary: Up
         salary_text=incoming.salary_text,
         sponsorship=incoming.sponsorship,
         possible_duplicate_of_id=possible_dup_id,
+        queue_state=incoming.queue_state,
+        direct_job_url=direct_url,
+        post_url=incoming.post_url,
+        link_verification_state=incoming.link_verification_state,
+        missing_fields_json=json.dumps(incoming.missing_fields, ensure_ascii=True),
+        source_kind=incoming.source_kind,
     )
     session.add(new_job)
     session.flush()
@@ -198,6 +222,7 @@ def upsert_normalized_job(session: Session, incoming: NormalizedJob, summary: Up
     summary.inserted_jobs += 1
     if possible_dup_id is not None:
         summary.flagged_possible_duplicates += 1
+    session.flush()
     return new_job
 
 

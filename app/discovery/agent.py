@@ -107,6 +107,10 @@ def _persist_extracted_records(
                 jd_hash=compute_jd_hash(jd_text or rec.title),
                 observed_at=datetime.now(UTC),
                 remote_type=infer_remote_type(rec.location, jd_text),
+                source_kind=source.kind,
+                direct_job_url=resolved_url,
+                queue_state="ready" if len(jd_text.strip()) >= 20 else "needs_review",
+                link_verification_state="verified",
             )
             upsert_normalized_job(session, normalized, summary)
         inserted += summary.inserted_jobs

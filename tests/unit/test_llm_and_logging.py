@@ -137,14 +137,16 @@ def test_fake_ollama_and_cloud_providers_with_mock_transport(tmp_path: Path) -> 
     assert parsed.skills == ["Python"]
 
     local_settings = AppSettings(base_dir=tmp_path, enable_local_llm=True)
-    ollama_client = httpx.Client(
-        transport=httpx.MockTransport(
-            lambda _req: httpx.Response(
-                200,
-                json={"message": {"content": '{"skills": ["FastAPI"]}'}, "eval_count": 12},
-            )
+    ollama_payloads: list[dict[str, object]] = []
+
+    def _ollama_handler(request: httpx.Request) -> httpx.Response:
+        ollama_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"message": {"content": '{"skills": ["FastAPI"]}'}, "eval_count": 12},
         )
-    )
+
+    ollama_client = httpx.Client(transport=httpx.MockTransport(_ollama_handler))
     try:
         ollama = OllamaProvider(local_settings, client=ollama_client)
         ol_resp = ollama.generate_json(
@@ -155,6 +157,7 @@ def test_fake_ollama_and_cloud_providers_with_mock_transport(tmp_path: Path) -> 
                 user_prompt="usr",
             )
         )
+        assert ollama_payloads[0]["think"] is False
         assert parse_structured_json(ol_resp.raw_text, _SampleOut).skills == ["FastAPI"]
     finally:
         ollama_client.close()

@@ -20,6 +20,11 @@ uv run python -m app.cli init
 uv run python -m app.cli health
 uv run python -m app.cli sources list --path config/sources.example.yaml
 uv run python -m app.cli discover --source <approved_source_id> --sources config/sources.yaml
+uv run python -m app.cli discover --all --sources config/sources.yaml
+uv run python -m app.cli intake urls --urls-file <urls.txt>
+uv run python -m app.cli intake post --text "<copied hiring post>" --post-url "<https-post-url>"
+uv run python -m app.cli jobs queue --state needs_link
+uv run python -m app.cli jobs attach-link <job_id> --url "<https-job-url>"
 uv run python -m app.cli profile import --type resume --path <local-pdf-or-txt> --label backend
 uv run python -m app.cli profile review --status proposed
 uv run python -m app.cli profile snapshot
@@ -59,6 +64,7 @@ uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine
 - **M0 (Foundation & Feasibility):** Complete (`init`, `health`, `sources list`, unified `app/llm/` contracts & privacy policy, redacted logging, synthetic fixtures, `playwright` + `keyring`, and local Playwright HTML fixture test).
 - **M1 (Candidate Profile Ingestion & Review):** Complete (`profile_sources` / `profile_evidence` / `profile_versions` migration `0007`, `pypdf` / `python-docx` / TXT / Markdown / transcript CSV / public portfolio URL / bounded GitHub repo ingestion, scanned-PDF detection, conflict flagging, coursework vs. employment isolation, independent per-resume coverage, and `profile import|review|snapshot|delete` CLI).
 - **M2 (LLM-Directed Browser Discovery — One Aggregator):** Complete (`discovery_runs` migration `0008`, `app/discovery/policy.py`, `app/discovery/browser.py`, `app/discovery/agent.py`, `discover --source <id>` CLI, isolated Playwright contexts, ephemeral element IDs, SSRF/host route blocking, per-source budgets, `kill_switch.flag` cancellation, 4-tier `Ollama` + `Groq` + `Gemini` hybrid routing, and multi-page Playwright fixture + adversarial safety tests).
+- **M3 (Multi-Source Aggregation & Manual Intake):** Complete (`0009_discovery_queues_and_intake` migration, `app/discovery/scheduler.py`, `app/discovery/intake.py`, priority-ordered + rotated scheduling with `60/30/10` category budgeting & failure isolation, cross-source richer-JD dedup while preserving separate requisitions, bulk URL / source homepage / restricted-URL handling, missing-link `needs_link` hiring-post queue, and `discover --all` / `intake` / `jobs queue|attach-link|merge|split-duplicate` CLI).
 - **Live Status:** Live Groq (`qwen/qwen3.8-27b`) and Gemini (`gemini-3.5-flash-lite`) API connectivity verified from Windows Credential Manager (`keyring`); browser discovery verified against multi-page `127.0.0.1` Playwright fixtures and `FakeLLMProvider` while real external aggregators await owner-approved URLs.
 
 See [docs/PROGRESS.md](docs/PROGRESS.md) for the **M2–M6** roadmap.
