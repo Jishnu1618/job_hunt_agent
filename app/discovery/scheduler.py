@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 import httpx
@@ -203,6 +203,29 @@ def _is_cancelled(settings: AppSettings, cancel_check: Callable[[], bool] | None
     return False
 
 
+def reconcile_stale_running_runs(
+    session: Session,
+    *,
+    stale_after_minutes: int = 30,
+    force_all: bool = False,
+) -> int:
+    """Mark abandoned 'running' DiscoveryRun rows as 'interrupted' without deleting jobs."""
+    cutoff = utc_now() - timedelta(minutes=max(0, stale_after_minutes))
+    stale_rows = session.scalars(select(DiscoveryRun).where(DiscoveryRun.status == "running")).all()
+    marked = 0
+    for row in stale_rows:
+        started = _normalize_dt(row.started_at)
+        if force_all or started <= cutoff:
+            row.status = "interrupted"
+            row.stop_reason = "interrupted_or_stale"
+            if row.ended_at is None:
+                row.ended_at = utc_now()
+            marked += 1
+    if marked:
+        session.flush()
+    return marked
+
+
 def run_multi_source_discovery(
     *,
     settings: AppSettings,
@@ -226,6 +249,9 @@ def run_multi_source_discovery(
     if _is_cancelled(settings, cancel_check):
         report.stopped_reason = "cancelled"
         return report
+
+    with session_factory.begin() as session:
+        reconcile_stale_running_runs(session)
 
     if process_pending_intake:
         report.manual_items_processed = _process_pending_manual_intake(

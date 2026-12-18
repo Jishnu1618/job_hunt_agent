@@ -17,8 +17,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.discovery.agent import BrowserDiscoveryReport, run_browser_discovery
-from app.discovery.scheduler import MultiSourceRunReport, run_multi_source_discovery
-from app.llm import LLMProvider, ProviderUnavailableError, build_llm_provider
+from app.discovery.scheduler import (
+    MultiSourceRunReport,
+    reconcile_stale_running_runs,
+    run_multi_source_discovery,
+)
+from app.llm import LLMProvider, ProviderUnavailableError, build_llm_provider, get_quota_summary
 from app.models import (
     DiscoveryRun,
     Job,
@@ -553,8 +557,13 @@ class DiscoveryWorkerManager:
                 "cancel_requested": True,
             }
 
-    def status(self, session: Session) -> dict[str, object]:
-        """Return live worker state, recent DiscoveryRun records, and intake counts."""
+    def status(self, session: Session, settings: AppSettings | None = None) -> dict[str, object]:
+        """Return live worker state, recent DiscoveryRun records, intake counts, and quota."""
+        with self._lock:
+            is_active = self._active
+        if not is_active:
+            reconcile_stale_running_runs(session, force_all=True)
+            session.commit()
         runs = session.scalars(
             select(DiscoveryRun)
             .order_by(DiscoveryRun.started_at.desc(), DiscoveryRun.id.desc())
@@ -585,6 +594,7 @@ class DiscoveryWorkerManager:
 
         return {
             "worker": worker_state,
+            "quota": get_quota_summary(settings) if settings is not None else {},
             "runs": [
                 {
                     "id": r.id,

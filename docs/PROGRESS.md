@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **M6 — Reliability, pilot and packaging** (M0, M1, M2, M3, M4 & M5 Complete)
-Status: M5 gate passed (`112 passed`, React ESLint + Vite production build clean); ready for M6.
+Current milestone: **M0–M6 Complete** (final M6 milestone verified; live external pilot awaiting owner URLs)
+Status: M6 gate passed (`117 passed` across unit & integration fixtures, Ruff clean, React lint & production build clean, PowerShell helper scripts verified).
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -31,7 +31,10 @@ Status: M5 gate passed (`112 passed`, React ESLint + Vite production build clean
   - [x] M5.1: Loopback FastAPI endpoints & in-process discovery worker (`app/api.py`, `app/dashboard_service.py`) for source YAML editing (`GET/POST /api/sources`, `PATCH /api/sources/{id}`), base64/URL/text profile import & review/snapshot/delete, single-run discovery start/cancel/polling, bulk URL & hiring-post intake, missing-link attachment (`PATCH /api/jobs/{id}`), merge/split duplicates, and PII-free CSV/JSON export (`GET /api/export`)
   - [x] M5.2: Minimal React + TypeScript dashboard (`frontend/src/App.tsx`, `JobsView.tsx`, `ReviewQueueView.tsx`, `DiscoverView.tsx`, `SourcesView.tsx`, `ProfileView.tsx`, `api.ts`, `types.ts`) verified via `eslint .` and `tsc -b && vite build`
   - [x] M5.3: M5 gate end-to-end API integration test (`tests/integration/test_m5_dashboard_api.py`)
-- [ ] **M6 — Reliability, pilot and packaging**
+- [x] **M6 — Reliability, pilot and packaging**
+  - [x] M6.1: Persistent daily UTC cloud quota & token tracker (`app/llm/quota.py`), bounded single-retry backoff (`_post_with_retry`) on transient HTTP `429`/`503`/network errors across providers (`app/llm/providers.py`), `:free`-only OpenRouter enforcement, and quota visibility on `health`, `/api/health`, and `/api/discover/status`
+  - [x] M6.2: Stale/abandoned `"running"` run reconciliation (`reconcile_stale_running_runs` in `app/discovery/scheduler.py`) preserving partial jobs on recovery, idempotent repeat-run verification, and `restore <archive> --to <dir>` CLI (`app/backup.py`, `app/cli.py`) including `sources.yaml` and `scoring.yaml`
+  - [x] M6.3: Synthetic M6 evaluation benchmark (`app/evaluation.py` measuring top-K precision, relevant recall vs title-only baseline, and zero ineligible leakage), Windows helper scripts (`scripts/setup_windows.ps1`, `scripts/run_dashboard.ps1`, `scripts/run_discovery.ps1`), offline/Task Scheduler documentation (`README.md`), and M6 gate test suite (`tests/unit/test_m6_reliability_and_eval.py`)
 
 ## Existing Reusable Modules vs. Conflicts Resolved
 - Preserved working foundation/discovery/ranking/API/UI modules from earlier iterations (`app/db.py`, `app/backup.py`, `app/discovery/*`, `app/ranking.py`, `app/tracking.py`, `app/api.py`, `frontend/`).
@@ -50,15 +53,18 @@ Status: M5 gate passed (`112 passed`, React ESLint + Vite production build clean
 - M3 `run_multi_source_discovery` processes pending manual intake first, schedules approved sources by `(priority, last_run_at)` rotation, redistributes unused `60/30/10` category shares cleanly, isolates source failures (preserving prior jobs and logging failed `DiscoveryRun` rows), and keeps distinct requisitions separate while preferring the richer JD across cross-source merges.
 - M4 separates JD extraction (`app/jd_intelligence.py`, cached once per `(jd_hash, prompt_version:model_id)` on `jd_extractions`) from deterministic ranking (`app/ranking.py`) so changing resumes, preferences, or verified claims reuses cached extractions without re-calling LLMs. Unknown JD factors stay provisional (`[0, weight]`) instead of becoming false blockers, explicit `not_applicable` factors on complete JDs renormalize remaining weights cleanly, and resume scoring compares only each resume's own verified `skill_tags` and `evidence_ids`.
 - M5 profile uploads avoid `python-multipart` and reject arbitrary filesystem path strings (`extra="forbid"`), decoding owner-selected base64 uploads (<=10 MB, `.pdf/.docx/.txt/.md/.csv`) strictly into managed workspace runtime directories behind Host/Origin/SameSite-cookie/CSRF checks. Exports explicitly exclude candidate PII and local paths.
+- M6 enforces a deterministic UTC daily cloud budget (`daily_cloud_request_budget`, persisted in `data/provider_quota.json`) and shared `_post_with_retry` bounded single-retry handling on transient failures while keeping zero paid OpenRouter fallback and offline Ollama/manual-intake operation intact.
+- M6 reconciles interrupted `"running"` runs into `"interrupted"` on startup/health/scheduler entry without discarding already-inserted partial jobs, expands verified backup/restore coverage to `sources.yaml` and `scoring.yaml`, and provides `app/evaluation.py` (`fixture_only=True`) so synthetic benchmark gains remain strictly separated from live pilot telemetry.
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
 - Live connectivity check (`keyring` -> `GroqProvider` `qwen/qwen3.8-27b` & `GeminiProvider` `gemini-3.5-flash-lite`) — both returned valid structured JSON `{"ok": true}` on synthetic non-PII ping prompts.
 - Live local Ollama check (`OllamaProvider` `qwen3.5:4b` on `http://127.0.0.1:11434`) — `qwen3.5:4b` (`3.3 GB`) pulled and verified live (`{"ok": true, "skills": ["Python"]}`, `48.93s` CPU cold start, `44` prompt / `280` completion tokens).
-- `uv run pytest -q` — passed (`112 passed`, including `tests/integration/test_m5_dashboard_api.py` covering source YAML setup, base64 upload/review/snapshot, missing-link hiring post, fake runner start/cancel, ranking, attach-link, and PII-free CSV/JSON export).
+- `uv run pytest -q` — passed (`117 passed`, adding M6 tests in `tests/unit/test_m6_reliability_and_eval.py` covering cloud quota cap / transient retry / `:free`-only enforcement, interrupted-run recovery keeping partial jobs, repeat-run idempotency, backup + `restore` CLI roundtrip with `sources.yaml` & `scoring.yaml`, and synthetic precision/recall vs title-only baseline).
 - `uv run ruff check .` — passed (`All checks passed!`).
-- `uv run ruff format --check .` — passed (`85 files already formatted`).
-- Frontend `npm run lint` & `npm run build` (`tsc -b && vite build`) — passed (`38 modules transformed`, built `dist/index.html` cleanly in `1.16s`).
+- `uv run ruff format --check .` — passed (`88 files already formatted`).
+- `scripts/*.ps1` PowerShell AST validation (`System.Management.Automation.Language.Parser::ParseFile`) — passed (`setup_windows.ps1`, `run_dashboard.ps1`, `run_discovery.ps1`).
+- Frontend `npm run lint` & `npm run build` (`tsc -b && vite build`) — passed (`38 modules transformed`, built `dist/index.html` cleanly in `1.16s`; no frontend code modified during M6).
 
 ## Known Issues & External Blockers
 - Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for live runs.
@@ -66,4 +72,4 @@ Status: M5 gate passed (`112 passed`, React ESLint + Vite production build clean
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.
 
 ## Exact Next Implementation Task
-- **M6, Task 1:** Harden quota/daily cloud request budget tracking & bounded retry/backoff across providers (`app/llm/providers.py`), verify resumable/deferred backlog processing + backup/restore roundtrip + log redaction audit, add optional Windows setup/run helper scripts (`scripts/`) and synthetic precision/recall evaluation harness (`tests/unit/test_m6_reliability_and_eval.py`).
+- None — M0 through M6 implementation and fixture verification are complete. Next live operational step is entirely owner-driven: configure approved URLs (`access_status: approved`, `enabled: true`) in `config/sources.yaml` (or via the Sources tab in the dashboard) and run `.\scripts\run_discovery.ps1` / `.\scripts\run_dashboard.ps1` for a live pilot.

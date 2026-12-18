@@ -32,6 +32,10 @@ uv run python -m app.cli profile review --status proposed
 uv run python -m app.cli profile snapshot
 uv run python -m app.cli profile validate --path config/profile.example.json
 uv run python -m app.cli backup
+uv run python -m app.cli restore data/backups/<backup.zip> --to <restore-dir>
+.\scripts\setup_windows.ps1
+.\scripts\run_dashboard.ps1
+.\scripts\run_discovery.ps1
 uv run pytest -q
 uv run ruff check .
 uv run ruff format --check .
@@ -39,8 +43,8 @@ uv run ruff format --check .
 
 ### Private Data & Credentials (Windows)
 
-- Store real runtime data outside the workspace when ready (e.g. set `JOB_ENGINE_DATA_DIR=%LOCALAPPDATA%\JobIntelligence\data` in `.env`).
-- Never commit `.env`, `config/profile.json`, `config/sources.yaml`, `config/targets.yaml`, `data/`, or `resumes/`.
+- Store real runtime data outside the workspace when ready (e.g. set `$env:JOB_ENGINE_DATA_DIR="$env:LOCALAPPDATA\JobIntelligence\data"` in your PowerShell session or User environment variables; `.env` is not auto-loaded by `AppSettings`).
+- Never commit `.env`, `config/profile.json`, `config/sources.yaml`, `config/scoring.yaml`, `config/targets.yaml`, `data/`, or `resumes/`.
 - Configure optional cloud LLM API keys via Windows Credential Manager (`keyring` service `hitl-job-engine`, accounts `groq_api_key`, `gemini_api_key`, `openrouter_api_key`) or runtime environment variables (`GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`). Local private tasks use loopback Ollama (`http://127.0.0.1:11434`) when enabled.
 
 ### LLM Providers, APIs & Keys (Windows)
@@ -69,6 +73,26 @@ uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine
 - **M3 (Multi-Source Aggregation & Manual Intake):** Complete (`0009_discovery_queues_and_intake` migration, `app/discovery/scheduler.py`, `app/discovery/intake.py`, priority-ordered + rotated scheduling with `60/30/10` category budgeting & failure isolation, cross-source richer-JD dedup while preserving separate requisitions, bulk URL / source homepage / restricted-URL handling, missing-link `needs_link` hiring-post queue, and `discover --all` / `intake` / `jobs queue|attach-link|merge|split-duplicate` CLI).
 - **M4 (JD Intelligence, Ranking & Resume Recommendation):** Complete (`app/jd_intelligence.py` cached structured JD extraction by `(jd_hash, extractor_version)` with OR-group parsing, `load_candidate_profile_from_snapshot` verified M1 evidence integration including coursework & projects without inventing employment experience, contextual evidence pairing & synonym labeling, range bounds `[fit_lower, fit_upper]` + `evidence_coverage` + `not_applicable` weight renormalization, independent `60/30/10` per-resume recommendation with runner-up & master-gap disclosure, and `rank --eligibility|--queue|--min-score|--high-fit|--explain|--export` CLI).
 - **M5 (Local Dashboard):** Complete (loopback FastAPI API in `app/api.py` + `app/dashboard_service.py` with Host/Origin/SameSite-cookie/CSRF protection for profile upload/URL/paste import, evidence review, snapshot preferences, YAML source configuration, in-process single-run discovery start/cancel/status polling, bulk URL/hiring-post intake, ranked jobs explainability, missing-link attachment, duplicate merge/split, and PII-free CSV/JSON export; built React/Vite UI in `frontend/`).
-- **Live Status:** Live Groq (`qwen/qwen3.8-27b`) and Gemini (`gemini-3.5-flash-lite`) API connectivity verified from Windows Credential Manager (`keyring`); browser discovery verified against multi-page `127.0.0.1` Playwright fixtures and `FakeLLMProvider` while real external aggregators await owner-approved URLs.
+- **M6 (Reliability, Pilot & Packaging):** Complete (`app/llm/quota.py` `daily_cloud_request_budget` + bounded single-retry backoff across `Ollama`/`Groq`/`OpenRouter`/`Gemini` with `:free`-only OpenRouter enforcement, stale/abandoned `"running"` run reconciliation into `"interrupted"` preserving partial jobs, backup/restore verification including `sources.yaml` and `scoring.yaml` via `restore <archive> --to <dir>`, synthetic benchmark `app/evaluation.py`, and Windows helper scripts in `scripts/`).
+- **Live Status:** Live Groq (`qwen/qwen3.8-27b`) and Gemini (`gemini-3.5-flash-lite`) API connectivity verified from Windows Credential Manager (`keyring`), and local Ollama (`qwen3.5:4b`) verified live; browser discovery, multi-source aggregation, M4 ranking precision/recall, and M5 dashboard workflows are verified against local `127.0.0.1` fixtures while live external aggregator pilots await owner-approved URLs.
 
-See [docs/PROGRESS.md](docs/PROGRESS.md) for the **M2–M6** roadmap.
+### Offline & Quota-Limited Mode
+
+- **Daily cloud cap:** `JOB_ENGINE_DAILY_CLOUD_REQUEST_BUDGET` (default `50`) persists UTC daily usage and tokens in `<data_dir>/provider_quota.json` and surfaces live counts via `health`, `GET /api/health`, and `GET /api/discover/status`.
+- **Zero paid fallback:** Non-`:free` OpenRouter models are rejected before any request is sent (`enforce_llm_privacy_policy`).
+- **Offline / quota-exhausted fallback:** Set `JOB_ENGINE_ENABLE_PUBLIC_LLM=false` (or use local Ollama `qwen3.5:4b` with `JOB_ENGINE_ENABLE_LOCAL_LLM=true`) and continue ingesting manual URLs or pasted hiring posts/JDs via `intake` or the dashboard `Discover` tab.
+
+### Optional Windows Task Scheduler & Troubleshooting
+
+- **Scheduled runs:** Run `.\scripts\run_discovery.ps1` once manually to verify `config/sources.yaml`, or schedule it in PowerShell:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument '-NoProfile -ExecutionPolicy Bypass -File "E:\personal agent\scripts\run_discovery.ps1"'
+$trigger = New-ScheduledTaskTrigger -Daily -At 9am
+Register-ScheduledTask -TaskName "HITLJobDiscovery" -Action $action -Trigger $trigger
+```
+
+- **Interrupted runs & emergency stop:** Creating `<data_dir>/kill_switch.flag` halts active discovery cleanly. Abandoned `"running"` runs from crashes are reconciled to `"interrupted"` automatically on `health`, dashboard status polling, or the next `discover --all` run while retaining saved partial jobs.
+- **Browser binary fallback:** If `%LOCALAPPDATA%\ms-playwright` Chromium is not installed, `launch_isolated_context` automatically falls back to system Microsoft Edge or Google Chrome headless channels.
+
+See [docs/PROGRESS.md](docs/PROGRESS.md) for the complete **M0–M6** build log.

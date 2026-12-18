@@ -47,7 +47,7 @@ from app.discovery.manual import UnsafeUrlError
 from app.discovery.policy import PolicyViolationError
 from app.discovery.service import import_manual_job
 from app.inbox import list_inbox_review_items, resolve_inbox_item
-from app.llm import LLMProvider, ProviderUnavailableError, build_llm_provider
+from app.llm import LLMProvider, ProviderUnavailableError, build_llm_provider, get_quota_summary
 from app.models import Application, DiscoveryRun, Job, Resume
 from app.profile.ingestion import SourceType
 from app.profile.review import (
@@ -393,6 +393,7 @@ def create_app(
             "profile_ready": profile_ready,
             "scoring_ready": scoring_ready,
             "config": active_settings.safe_summary(),
+            "quota": get_quota_summary(active_settings),
         }
 
     @app.get("/api/session")
@@ -811,7 +812,7 @@ def create_app(
     def api_list_discovery_runs(request: Request, factory: DbFactory) -> dict[str, object]:
         worker: DiscoveryWorkerManager = request.app.state.worker
         with factory() as session:
-            return worker.status(session)
+            return worker.status(session, settings=active_settings)
 
     @app.get("/api/discovery/runs/{run_id}")
     def api_get_discovery_run(run_id: int, factory: DbFactory) -> dict[str, object]:

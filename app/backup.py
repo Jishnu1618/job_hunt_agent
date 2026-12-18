@@ -13,7 +13,13 @@ from pathlib import Path
 from app.profile import compute_file_sha256
 from app.settings import AppSettings
 
-_SAFE_CONFIG_FILES = ("profile.json", "targets.yaml", "qa_bank.json")
+_SAFE_CONFIG_FILES = (
+    "profile.json",
+    "targets.yaml",
+    "sources.yaml",
+    "scoring.yaml",
+    "qa_bank.json",
+)
 _BACKUP_PREFIX = "backup-"
 _BACKUP_SUFFIX = ".zip"
 

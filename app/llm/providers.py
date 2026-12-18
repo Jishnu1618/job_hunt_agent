@@ -87,9 +87,7 @@ def _post_with_retry(
     """Execute bounded HTTP POST retries on 429/503/network errors without paid fallback."""
     owns_client = client is None
     active = (
-        httpx.Client(timeout=timeout_seconds, follow_redirects=False)
-        if client is None
-        else client
+        httpx.Client(timeout=timeout_seconds, follow_redirects=False) if client is None else client
     )
     resp: httpx.Response | None = None
     last_exc: Exception | None = None

@@ -16,7 +16,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import select
 
-from app.backup import create_backup
+from app.backup import create_backup, restore_backup_to_dir
 from app.db import create_session_factory, create_sqlite_engine, sqlite_url_for_path
 from app.discovery.agent import run_browser_discovery
 from app.discovery.intake import (
@@ -33,10 +33,10 @@ from app.discovery.manual import UnsafeUrlError
 from app.discovery.planner import get_or_build_search_plan, preview_search_profile_payload
 from app.discovery.policy import PolicyViolationError
 from app.discovery.relevance import screen_active_jobs
-from app.discovery.scheduler import run_multi_source_discovery
+from app.discovery.scheduler import reconcile_stale_running_runs, run_multi_source_discovery
 from app.discovery.search import RefinementBudget, run_bounded_discovery
 from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
-from app.llm import ProviderUnavailableError, build_llm_provider
+from app.llm import ProviderUnavailableError, build_llm_provider, get_quota_summary
 from app.models import Resume
 from app.profile import load_candidate_profile_from_snapshot, validate_profile_file
 from app.profile.ingestion import SourceType
@@ -92,6 +92,10 @@ def _handle_health(settings: AppSettings) -> int:
         try:
             with engine.connect() as conn:
                 current_rev = MigrationContext.configure(conn).get_current_revision()
+            if head_rev is None or current_rev == head_rev:
+                factory = create_session_factory(engine)
+                with factory.begin() as session:
+                    reconcile_stale_running_runs(session)
         finally:
             engine.dispose()
 
@@ -99,13 +103,15 @@ def _handle_health(settings: AppSettings) -> int:
     sources_ok = bool(settings.sources_path is not None and settings.sources_path.is_file())
     scoring_ok = (settings.config_dir / "scoring.yaml").is_file()
     summary = settings.safe_summary()
+    quota = get_quota_summary(settings)
 
     print(
         f"Health status: db_exists={db_exists}, schema_rev={current_rev}, "
         f"head_rev={head_rev}, profile_present={profile_ok}, "
         f"sources_present={sources_ok}, scoring_present={scoring_ok}, "
         f"local_llm={summary['enable_local_llm']}, "
-        f"public_llm={summary['public_llm_provider']}"
+        f"public_llm={summary['public_llm_provider']}, "
+        f"cloud_quota={quota['cloud_requests_used']}/{quota['cloud_requests_budget']}"
     )
     if not db_exists or (head_rev is not None and current_rev != head_rev):
         print("Health FAIL: database is not initialized or migrations are pending. Run 'init'.")
@@ -301,6 +307,19 @@ def _handle_backup(settings: AppSettings, include_resumes: bool, verify_restore:
         f"verified={result.verified_restore}, "
         f"integrity_ok={result.integrity_ok}, "
         f"pruned={result.pruned_count})"
+    )
+    return 0
+
+
+def _handle_restore(archive_path: Path, restore_dir: Path) -> int:
+    try:
+        res = restore_backup_to_dir(archive_path.resolve(), restore_dir.resolve())
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"Restore FAILED: {exc}")
+        return 1
+    print(
+        f"Restore OK: dir={res.restore_dir}, db={res.db_path.name}, "
+        f"integrity_ok={res.integrity_ok}, files={len(res.verified_files)}"
     )
     return 0
 
@@ -1134,6 +1153,12 @@ def build_parser() -> argparse.ArgumentParser:
     backup_parser.add_argument("--include-resumes", action="store_true")
     backup_parser.add_argument("--no-verify", action="store_true")
 
+    restore_parser = subparsers.add_parser(
+        "restore", help="Restore and verify a backup archive into a target directory"
+    )
+    restore_parser.add_argument("archive", type=Path)
+    restore_parser.add_argument("--to", required=True, type=Path, dest="restore_dir")
+
     discover_parser = subparsers.add_parser(
         "discover", help="Run LLM browser discovery (--source / --all) or ATS board fetch"
     )
@@ -1297,6 +1322,8 @@ def main(
             include_resumes=bool(args.include_resumes),
             verify_restore=not bool(args.no_verify),
         )
+    if args.command == "restore":
+        return _handle_restore(args.archive, args.restore_dir)
     if args.command == "discover":
         return _handle_discover(
             active_settings,
