@@ -22,6 +22,7 @@ interface JobsViewProps {
     confirmed: boolean;
     submitted_resume_id?: number | null;
   }) => Promise<void>;
+  onPrepareAttempt: (payload: { job_id: number; resume_id?: number | null }) => Promise<void>;
   busy: boolean;
 }
 
@@ -41,6 +42,7 @@ export function JobsView({
   onRankAll,
   onImportJob,
   onRecordApplication,
+  onPrepareAttempt,
   busy,
 }: JobsViewProps) {
   const [search, setSearch] = useState("");
@@ -518,20 +520,35 @@ export function JobsView({
                   />
                   I personally reviewed and submitted this application.
                 </label>
-                <button
-                  type="button"
-                  disabled={busy || !confirmSubmitted}
-                  onClick={() => {
-                    void onRecordApplication({
-                      job_id: selectedJob.id,
-                      confirmed: confirmSubmitted,
-                      submitted_resume_id: selectedResumeId ? Number(selectedResumeId) : null,
-                    }).then(() => setConfirmSubmitted(false));
-                  }}
-                  className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
-                >
-                  Confirm & Record Applied
-                </button>
+                  <button
+                    type="button"
+                    disabled={busy || !confirmSubmitted}
+                    onClick={() => {
+                      void onRecordApplication({
+                        job_id: selectedJob.id,
+                        confirmed: confirmSubmitted,
+                        submitted_resume_id: selectedResumeId ? Number(selectedResumeId) : null,
+                      }).then(() => setConfirmSubmitted(false));
+                    }}
+                    className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    Confirm & Record Applied
+                  </button>
+                  {selectedJob.queue_state === "ready" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void onPrepareAttempt({
+                          job_id: selectedJob.id,
+                          resume_id: selectedResumeId ? Number(selectedResumeId) : null,
+                        })
+                      }
+                      className="ml-2 rounded-md border border-indigo-600 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                    >
+                      Prepare HITL Application (Hard Stop 1)
+                    </button>
+                  )}
               </div>
 
               <div>

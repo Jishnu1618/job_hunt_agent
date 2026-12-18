@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **A5 — Dashboard Application Controls, Documentation & Pilot Prep** (M0–M6, A1–A4 Complete)
-Status: Milestones A1–A4 complete (`All checks passed!`, `14 passed` across API, CLI, batched mapper, viewport observation, and anti-submit suites); implementing A5 React UI controls and final verification.
+Current milestone: **M0–M6 & A1–A5 Complete** (supervised single-portal live pilot awaiting owner trigger)
+Status: Milestones A1–A5 complete (`127 passed` in `pytest`, `101 files already formatted`, Ruff clean, React ESLint & Vite production build clean).
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -49,7 +49,9 @@ Status: Milestones A1–A4 complete (`All checks passed!`, `14 passed` across AP
 - [x] **A4 — Application Agent FastAPI Routes, Worker Lock & CLI Commands**
   - [x] Shared service helpers (`app/application/service.py`), local private identity persistence (`local_identity.json` merged by `resolve_active_profile`), and single-active `ApplicationWorkerManager`
   - [x] CSRF-protected `/api/applications/attempts*`, `/api/profile/identity`, and `/api/profile/qa-bank*` routes (`app/api.py`) plus `apply` and `qa` CLI subcommands (`app/cli.py`, `tests/integration/test_application_api.py`)
-- [ ] **A5 — Dashboard UI Controls & Live Controlled Pilot Prep**
+- [x] **A5 — Dashboard UI Controls & Live Controlled Pilot Prep**
+  - [x] Added Hard Stop 1 preparation in `JobsView.tsx`, HITL session controls & pending screening approval editor + Hard Stop 2 manual submission confirmation in `ApplicationsView.tsx`, and Local Extended Identity & Q&A Bank editor in `ProfileView.tsx` (`App.tsx`, `api.ts`, `types.ts`)
+  - [x] Updated `README.md` with HITL application Hard Stops, private local-only policy, and supervised single-portal pilot instructions
 
 ## Existing Reusable Modules vs. Conflicts Resolved
 - Preserved working foundation/discovery/ranking/API/UI modules from earlier iterations (`app/db.py`, `app/backup.py`, `app/discovery/*`, `app/ranking.py`, `app/tracking.py`, `app/api.py`, `frontend/`).
@@ -69,17 +71,17 @@ Status: Milestones A1–A4 complete (`All checks passed!`, `14 passed` across AP
 - M4 separates JD extraction (`app/jd_intelligence.py`, cached once per `(jd_hash, prompt_version:model_id)` on `jd_extractions`) from deterministic ranking (`app/ranking.py`) so changing resumes, preferences, or verified claims reuses cached extractions without re-calling LLMs. Unknown JD factors stay provisional (`[0, weight]`) instead of becoming false blockers, explicit `not_applicable` factors on complete JDs renormalize remaining weights cleanly, and resume scoring compares only each resume's own verified `skill_tags` and `evidence_ids`.
 - M5 profile uploads avoid `python-multipart` and reject arbitrary filesystem path strings (`extra="forbid"`), decoding owner-selected base64 uploads (<=10 MB, `.pdf/.docx/.txt/.md/.csv`) strictly into managed workspace runtime directories behind Host/Origin/SameSite-cookie/CSRF checks. Exports explicitly exclude candidate PII and local paths.
 - M6 enforces a deterministic UTC daily cloud budget (`daily_cloud_request_budget`, persisted in `data/provider_quota.json`) and shared `_post_with_retry` bounded single-retry handling on transient failures while keeping zero paid OpenRouter fallback and offline Ollama/manual-intake operation intact.
-- M6 reconciles interrupted `"running"` runs into `"interrupted"` on startup/health/scheduler entry without discarding already-inserted partial jobs, expands verified backup/restore coverage to `sources.yaml` and `scoring.yaml`, and provides `app/evaluation.py` (`fixture_only=True`) so synthetic benchmark gains remain strictly separated from live pilot telemetry.
+- A1–A5 enforce strict `PRIVATE`-only inference (`assert_private_application_provider`), a `click_submit`-free schema (`ApplicationActionProposal`), multi-signal + live DOM TOCTOU anti-submit checks (`is_final_submission_button` + pre-click DOM re-evaluation), viewport-aware observation across both `app/discovery/browser.py` and `app/application/browser.py`, single-batched `PRIVATE` LLM field mapping (`map_form_fields_batched`), and a separate `app_browser_profile` headed context so Hard Stops 1 & 2 preserve human control.
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
 - Live connectivity check (`keyring` -> `GroqProvider` `qwen/qwen3.8-27b` & `GeminiProvider` `gemini-3.5-flash-lite`) — both returned valid structured JSON `{"ok": true}` on synthetic non-PII ping prompts.
 - Live local Ollama check (`OllamaProvider` `qwen3.5:4b` on `http://127.0.0.1:11434`) — `qwen3.5:4b` (`3.3 GB`) pulled and verified live (`{"ok": true, "skills": ["Python"]}`, `48.93s` CPU cold start, `44` prompt / `280` completion tokens).
-- `uv run pytest -q` — passed (`117 passed`, adding M6 tests in `tests/unit/test_m6_reliability_and_eval.py` covering cloud quota cap / transient retry / `:free`-only enforcement, interrupted-run recovery keeping partial jobs, repeat-run idempotency, backup + `restore` CLI roundtrip with `sources.yaml` & `scoring.yaml`, and synthetic precision/recall vs title-only baseline).
+- `uv run pytest --tb=short` — passed (`127 passed, 1 warning in 58.90s`, including M0–M6 discovery/ranking/reliability plus A1–A5 `test_application_policy.py`, `test_application_browser.py`, `test_application_agent.py`, and `test_application_api.py`).
 - `uv run ruff check .` — passed (`All checks passed!`).
-- `uv run ruff format --check .` — passed (`88 files already formatted`).
+- `uv run ruff format --check .` — passed (`101 files already formatted`).
 - `scripts/*.ps1` PowerShell AST validation (`System.Management.Automation.Language.Parser::ParseFile`) — passed (`setup_windows.ps1`, `run_dashboard.ps1`, `run_discovery.ps1`).
-- Frontend `npm run lint` & `npm run build` (`tsc -b && vite build`) — passed (`38 modules transformed`, built `dist/index.html` cleanly in `1.16s`; no frontend code modified during M6).
+- Frontend `npm run lint` & `npm run build` (`tsc -b && vite build`) — passed (`38 modules transformed`, built `dist/index.html` cleanly in `722ms` with A5 HITL Application UI controls).
 
 ## Known Issues & External Blockers
 - Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for live runs.
@@ -87,4 +89,5 @@ Status: Milestones A1–A4 complete (`All checks passed!`, `14 passed` across AP
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.
 
 ## Exact Next Implementation Task
-- A1–A4 backend, Playwright, policy, API, and CLI suites pass cleanly with zero regressions. Next: `A5` React dashboard UI controls (`JobsView`, `ApplicationsView`, `ProfileView`), ESLint/Vite build, full `pytest` regression run, and `README.md` update.
+- M0–M6 and A1–A5 implementation and fixture tests are complete. Gmail integration, outreach, analytics, and self-learning remain excluded.
+- Next operational step (supervised live portal validation): enable `$env:JOB_ENGINE_ENABLE_LOCAL_LLM="true"` and `$env:JOB_ENGINE_ENABLE_FORM_ASSISTANT="true"`, save extended local identity & approved Q&A answers in the Profile tab (`local_identity.json` + `qa_bank_entries`), prepare one `ready` job, and supervise one live headed portal run up to Hard Stop 2 before expanding portal coverage.

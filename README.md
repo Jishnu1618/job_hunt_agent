@@ -33,6 +33,10 @@ uv run python -m app.cli profile snapshot
 uv run python -m app.cli profile validate --path config/profile.example.json
 uv run python -m app.cli backup
 uv run python -m app.cli restore data/backups/<backup.zip> --to <restore-dir>
+uv run python -m app.cli qa add --question "Notice period" --answer "Immediate"
+uv run python -m app.cli apply prepare <job_id> --resume-id <resume_id>
+uv run python -m app.cli apply run <attempt_id>
+uv run python -m app.cli apply confirm <attempt_id> --confirm --submitted-now
 .\scripts\setup_windows.ps1
 .\scripts\run_dashboard.ps1
 .\scripts\run_discovery.ps1
@@ -74,7 +78,15 @@ uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine
 - **M4 (JD Intelligence, Ranking & Resume Recommendation):** Complete (`app/jd_intelligence.py` cached structured JD extraction by `(jd_hash, extractor_version)` with OR-group parsing, `load_candidate_profile_from_snapshot` verified M1 evidence integration including coursework & projects without inventing employment experience, contextual evidence pairing & synonym labeling, range bounds `[fit_lower, fit_upper]` + `evidence_coverage` + `not_applicable` weight renormalization, independent `60/30/10` per-resume recommendation with runner-up & master-gap disclosure, and `rank --eligibility|--queue|--min-score|--high-fit|--explain|--export` CLI).
 - **M5 (Local Dashboard):** Complete (loopback FastAPI API in `app/api.py` + `app/dashboard_service.py` with Host/Origin/SameSite-cookie/CSRF protection for profile upload/URL/paste import, evidence review, snapshot preferences, YAML source configuration, in-process single-run discovery start/cancel/status polling, bulk URL/hiring-post intake, ranked jobs explainability, missing-link attachment, duplicate merge/split, and PII-free CSV/JSON export; built React/Vite UI in `frontend/`).
 - **M6 (Reliability, Pilot & Packaging):** Complete (`app/llm/quota.py` `daily_cloud_request_budget` + bounded single-retry backoff across `Ollama`/`Groq`/`OpenRouter`/`Gemini` with `:free`-only OpenRouter enforcement, stale/abandoned `"running"` run reconciliation into `"interrupted"` preserving partial jobs, backup/restore verification including `sources.yaml` and `scoring.yaml` via `restore <archive> --to <dir>`, synthetic benchmark `app/evaluation.py`, and Windows helper scripts in `scripts/`).
-- **Live Status:** Live Groq (`qwen/qwen3.8-27b`) and Gemini (`gemini-3.5-flash-lite`) API connectivity verified from Windows Credential Manager (`keyring`), and local Ollama (`qwen3.5:4b`) verified live; browser discovery, multi-source aggregation, M4 ranking precision/recall, and M5 dashboard workflows are verified against local `127.0.0.1` fixtures while live external aggregator pilots await owner-approved URLs.
+- **A1–A5 (HITL Application Browser Agent):** Complete (`0010_application_agent` migration, `app/application/` policy/browser/qa_bank/batched `PRIVATE` mapper/LLM-directed agent/service, viewport-aware scrolling in discovery & forms, multi-signal TOCTOU anti-submit checks, `apply` & `qa` CLI commands, CSRF-protected API endpoints, and React UI controls in `JobsView`, `ApplicationsView`, and `ProfileView`).
+- **Live Status:** Live Groq (`qwen/qwen3.8-27b`) and Gemini (`gemini-3.5-flash-lite`) API connectivity verified from Windows Credential Manager (`keyring`), and local Ollama (`qwen3.5:4b`) verified live; discovery, aggregation, M4 ranking, and A1–A5 HITL application prefill are verified against local `127.0.0.1` Playwright fixtures. Supervised single-portal live pilot runs remain owner-triggered.
+
+### HITL Application Browser Agent (Two Hard Stops)
+
+1. **Enable locally:** Set `$env:JOB_ENGINE_ENABLE_LOCAL_LLM="true"` and `$env:JOB_ENGINE_ENABLE_FORM_ASSISTANT="true"`. Form mapping and screening question drafts run strictly on local Ollama (`PRIVATE` — cloud LLMs are blocked by `assert_private_application_provider`).
+2. **Hard Stop 1 (Prepare):** On a `ready` job in the dashboard `Ranked Jobs` tab (or `app.cli apply prepare <job_id>`), click **Prepare HITL Application (Hard Stop 1)** and confirm your resume variant.
+3. **Prefill & Screening Approval:** Launch **Prefill (Headed)** in `Applications`. Pending screening answers pause at `awaiting_answer_approval`; CAPTCHA/login gates pause at `needs_human`.
+4. **Hard Stop 2 (Review & Personal Submit):** The agent blocks submission at multiple DOM/action signals and pauses at `ready_for_final_review` with the headed browser open. Inspect every field, **personally click Submit on the employer portal**, and then click **Confirm Manually Submitted** (`app.cli apply confirm <attempt_id> --confirm`). Test one supported live portal under supervision before expanding portal coverage.
 
 ### Offline & Quota-Limited Mode
 

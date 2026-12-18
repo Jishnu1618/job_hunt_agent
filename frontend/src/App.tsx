@@ -9,13 +9,17 @@ import { ReviewQueueView } from "./components/ReviewQueueView";
 import { SourcesView } from "./components/SourcesView";
 import { TodayView } from "./components/TodayView";
 import type {
+  ApplicationAttemptItem,
   ApplicationItem,
+  ApplicationWorkerStatus,
   DiscoveryStatusResponse,
   HealthResponse,
   InboxReviewItem,
   JobDetail,
   JobListItem,
+  LocalIdentityConfig,
   ProfileOverviewResponse,
+  QaBankItem,
   ResumeOption,
   SourcesResponse,
   TaskItem,
@@ -48,6 +52,10 @@ export function App() {
   const [discoveryStatus, setDiscoveryStatus] = useState<DiscoveryStatusResponse | null>(null);
   const [profileOverview, setProfileOverview] = useState<ProfileOverviewResponse | null>(null);
   const [applications, setApplications] = useState<ApplicationItem[]>([]);
+  const [attempts, setAttempts] = useState<ApplicationAttemptItem[]>([]);
+  const [appWorker, setAppWorker] = useState<ApplicationWorkerStatus | null>(null);
+  const [localIdentity, setLocalIdentity] = useState<LocalIdentityConfig | null>(null);
+  const [qaBank, setQaBank] = useState<QaBankItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [inboxFilter, setInboxFilter] = useState("PENDING");
   const [inboxItems, setInboxItems] = useState<InboxReviewItem[]>([]);
@@ -55,7 +63,7 @@ export function App() {
   const refreshAll = useCallback(async () => {
     setError(null);
     try {
-      const [h, j, r, src, disc, prof, a, t, inbox] = await Promise.all([
+      const [h, j, r, src, disc, prof, a, atts, aw, ident, qas, t, inbox] = await Promise.all([
         api.getHealth(),
         api.listJobs(),
         api.listResumes(),
@@ -63,6 +71,10 @@ export function App() {
         api.getDiscoveryStatus(),
         api.getProfileOverview(),
         api.listApplications(),
+        api.listAttempts(),
+        api.getApplicationWorkerStatus(),
+        api.getLocalIdentity(),
+        api.listQaBank(),
         api.listTasks(true),
         api.listInboxReview(inboxFilter),
       ]);
@@ -73,6 +85,10 @@ export function App() {
       setDiscoveryStatus(disc);
       setProfileOverview(prof);
       setApplications(a);
+      setAttempts(atts);
+      setAppWorker(aw);
+      setLocalIdentity(ident);
+      setQaBank(qas);
       setTasks(t);
       setInboxItems(inbox);
     } catch (err) {
@@ -94,6 +110,19 @@ export function App() {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [discoveryStatus?.worker.active]);
+
+  useEffect(() => {
+    if (!appWorker?.active) return undefined;
+    const timer = window.setInterval(() => {
+      void Promise.all([api.getApplicationWorkerStatus(), api.listAttempts()])
+        .then(([w, list]) => {
+          setAppWorker(w);
+          setAttempts(list);
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [appWorker?.active]);
 
   async function runAction(fn: () => Promise<void>, successMessage?: string) {
     setBusy(true);
@@ -268,6 +297,15 @@ export function App() {
                 setNotice(`Recorded confirmed application #${res.application_id}.${warn}`);
               })
             }
+            onPrepareAttempt={(payload) =>
+              runAction(async () => {
+                const att = await api.prepareAttempt(payload);
+                setActiveTab("applications");
+                setNotice(
+                  `Prepared HITL Attempt #${att.id} (Hard Stop 1 passed). Launch Prefill from Applications tab.`,
+                );
+              })
+            }
             busy={busy}
           />
         ) : activeTab === "queue" ? (
@@ -339,6 +377,8 @@ export function App() {
         ) : activeTab === "profile" ? (
           <ProfileView
             overview={profileOverview}
+            localIdentity={localIdentity}
+            qaBank={qaBank}
             onImport={(payload) =>
               runAction(async () => {
                 const res = await api.importProfile(payload);
@@ -370,11 +410,49 @@ export function App() {
                 );
               })
             }
+            onUpdateIdentity={(payload) =>
+              runAction(async () => {
+                await api.patchLocalIdentity(payload);
+              }, "Saved local private identity.")
+            }
+            onUpsertQa={(payload) =>
+              runAction(async () => {
+                await api.upsertQaBank(payload);
+              }, "Saved Q&A entry.")
+            }
+            onDeleteQa={(entryId) =>
+              runAction(async () => {
+                await api.deleteQaBank(entryId);
+              }, "Deleted Q&A entry.")
+            }
             busy={busy}
           />
         ) : activeTab === "applications" ? (
           <ApplicationsView
             applications={applications}
+            attempts={attempts}
+            appWorker={appWorker}
+            onRunAttempt={(attemptId) =>
+              runAction(async () => {
+                await api.runAttempt(attemptId, false);
+              }, `Started HITL application session for attempt #${attemptId}.`)
+            }
+            onApproveFields={(attemptId, decisions) =>
+              runAction(async () => {
+                await api.approveAttemptFields(attemptId, decisions);
+              }, `Saved field approvals for attempt #${attemptId}.`)
+            }
+            onConfirmAttemptSubmitted={(attemptId) =>
+              runAction(async () => {
+                const res = await api.confirmAttemptSubmitted(attemptId, true);
+                setNotice(`Confirmed submitted application #${res.application_id}.`);
+              })
+            }
+            onAbortAttempt={(attemptId) =>
+              runAction(async () => {
+                await api.abortAttempt(attemptId);
+              }, `Aborted attempt #${attemptId}.`)
+            }
             onAddEvent={(appId, payload) =>
               runAction(async () => {
                 await api.addApplicationEvent(appId, payload);

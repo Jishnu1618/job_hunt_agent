@@ -1,8 +1,15 @@
 import { useState, type FormEvent } from "react";
-import type { ProfileOverviewResponse, ProfileSourceType } from "../types";
+import type {
+  LocalIdentityConfig,
+  ProfileOverviewResponse,
+  ProfileSourceType,
+  QaBankItem,
+} from "../types";
 
 interface ProfileViewProps {
   overview: ProfileOverviewResponse | null;
+  localIdentity: LocalIdentityConfig | null;
+  qaBank: QaBankItem[];
   onImport: (payload: {
     source_type: ProfileSourceType;
     label?: string;
@@ -23,6 +30,13 @@ interface ProfileViewProps {
     avoid_roles?: string[];
   }) => Promise<void>;
   onDeleteSource: (sourceId: number) => Promise<void>;
+  onUpdateIdentity: (payload: Partial<LocalIdentityConfig>) => Promise<void>;
+  onUpsertQa: (payload: {
+    question_pattern: string;
+    answer_text: string;
+    canonical_key?: string | null;
+  }) => Promise<void>;
+  onDeleteQa: (entryId: number) => Promise<void>;
   busy: boolean;
 }
 
@@ -37,10 +51,15 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 export function ProfileView({
   overview,
+  localIdentity,
+  qaBank,
   onImport,
   onReview,
   onBuildSnapshot,
   onDeleteSource,
+  onUpdateIdentity,
+  onUpsertQa,
+  onDeleteQa,
   busy,
 }: ProfileViewProps) {
   const [sourceType, setSourceType] = useState<ProfileSourceType>("resume");
@@ -54,6 +73,17 @@ export function ProfileView({
   const [locations, setLocations] = useState("Bengaluru, Remote");
   const [maxYears, setMaxYears] = useState(1);
   const [avoidRoles, setAvoidRoles] = useState("manual_qa, sales");
+
+  const [idName, setIdName] = useState(localIdentity?.name ?? "");
+  const [idEmail, setIdEmail] = useState(localIdentity?.email ?? "");
+  const [idPhone, setIdPhone] = useState(localIdentity?.phone ?? "");
+  const [idCity, setIdCity] = useState(localIdentity?.city ?? "");
+  const [idLinkedin, setIdLinkedin] = useState(localIdentity?.linkedin_url ?? "");
+  const [idGithub, setIdGithub] = useState(localIdentity?.github_url ?? "");
+  const [idWorkAuth, setIdWorkAuth] = useState(localIdentity?.work_authorization ?? "");
+
+  const [qaQuestion, setQaQuestion] = useState("");
+  const [qaAnswer, setQaAnswer] = useState("");
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -414,6 +444,151 @@ export function ProfileView({
             </table>
           </div>
         )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onUpdateIdentity({
+              name: idName.trim() || undefined,
+              email: idEmail.trim() || undefined,
+              phone: idPhone.trim() || undefined,
+              city: idCity.trim() || undefined,
+              linkedin_url: idLinkedin.trim() || undefined,
+              github_url: idGithub.trim() || undefined,
+              work_authorization: idWorkAuth.trim() || undefined,
+            });
+          }}
+          className="space-y-3 rounded-lg border border-slate-200 bg-white p-4"
+        >
+          <h2 className="text-sm font-semibold text-slate-900">
+            Extended Application Identity (Local Only — Never Sent to Cloud LLMs)
+          </h2>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <input
+              type="text"
+              placeholder={`Name (${localIdentity?.name ?? "Full Name"})`}
+              value={idName}
+              onChange={(e) => setIdName(e.target.value)}
+              className="rounded border border-slate-300 px-2.5 py-1.5"
+            />
+            <input
+              type="email"
+              placeholder={`Email (${localIdentity?.email ?? "you@example.com"})`}
+              value={idEmail}
+              onChange={(e) => setIdEmail(e.target.value)}
+              className="rounded border border-slate-300 px-2.5 py-1.5"
+            />
+            <input
+              type="text"
+              placeholder={`Phone (${localIdentity?.phone ?? "+91-..."})`}
+              value={idPhone}
+              onChange={(e) => setIdPhone(e.target.value)}
+              className="rounded border border-slate-300 px-2.5 py-1.5"
+            />
+            <input
+              type="text"
+              placeholder={`City (${localIdentity?.city ?? "Bengaluru"})`}
+              value={idCity}
+              onChange={(e) => setIdCity(e.target.value)}
+              className="rounded border border-slate-300 px-2.5 py-1.5"
+            />
+            <input
+              type="url"
+              placeholder={`LinkedIn URL (${localIdentity?.linkedin_url ?? "https://linkedin.com/in/..."})`}
+              value={idLinkedin}
+              onChange={(e) => setIdLinkedin(e.target.value)}
+              className="rounded border border-slate-300 px-2.5 py-1.5"
+            />
+            <input
+              type="url"
+              placeholder={`GitHub URL (${localIdentity?.github_url ?? "https://github.com/..."})`}
+              value={idGithub}
+              onChange={(e) => setIdGithub(e.target.value)}
+              className="rounded border border-slate-300 px-2.5 py-1.5"
+            />
+          </div>
+          <input
+            type="text"
+            placeholder={`Work Authorization (${localIdentity?.work_authorization ?? "Authorized to work in India"})`}
+            value={idWorkAuth}
+            onChange={(e) => setIdWorkAuth(e.target.value)}
+            className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            Save Private Identity Locally
+          </button>
+        </form>
+
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Approved Q&amp;A Bank (Local Reusable Screening Answers)
+          </h2>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!qaQuestion.trim() || !qaAnswer.trim()) return;
+              void onUpsertQa({
+                question_pattern: qaQuestion.trim(),
+                answer_text: qaAnswer.trim(),
+              }).then(() => {
+                setQaQuestion("");
+                setQaAnswer("");
+              });
+            }}
+            className="space-y-2 text-xs"
+          >
+            <input
+              type="text"
+              placeholder="Question pattern (e.g. Notice period, Expected graduation year)"
+              value={qaQuestion}
+              onChange={(e) => setQaQuestion(e.target.value)}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+            />
+            <textarea
+              rows={2}
+              placeholder="Approved answer"
+              value={qaAnswer}
+              onChange={(e) => setQaAnswer(e.target.value)}
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              Save Approved Q&amp;A
+            </button>
+          </form>
+          {qaBank.length > 0 && (
+            <div className="max-h-40 space-y-1.5 overflow-y-auto pt-2 text-xs">
+              {qaBank.map((q) => (
+                <div
+                  key={q.id}
+                  className="flex items-start justify-between gap-2 rounded border border-slate-100 bg-slate-50 p-2"
+                >
+                  <div>
+                    <div className="font-medium text-slate-900">{q.question_pattern}</div>
+                    <div className="text-slate-600">{q.answer_text}</div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onDeleteQa(q.id)}
+                    className="text-rose-700 hover:underline"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
