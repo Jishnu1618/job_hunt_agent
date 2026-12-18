@@ -118,7 +118,7 @@ export function JobsView({
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
+      <section className="surface-card p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-900">Import Job</h2>
           <div className="flex rounded-md border border-slate-200 text-xs">
@@ -205,7 +205,7 @@ export function JobsView({
       </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7">
+        <section className="surface-card p-5 lg:col-span-7">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -319,8 +319,8 @@ export function JobsView({
                     <tr
                       key={job.id}
                       onClick={() => void onSelectJob(job.id)}
-                      className={`cursor-pointer hover:bg-slate-50 ${
-                        selectedJob?.id === job.id ? "bg-blue-50/50" : ""
+                      className={`row-hover cursor-pointer ${
+                        selectedJob?.id === job.id ? "bg-slate-100/80" : ""
                       }`}
                     >
                       <td className="py-2.5 pr-3">
@@ -334,7 +334,7 @@ export function JobsView({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3">
+                      <td className="py-2.5 pr-3 tabular-nums">
                         {job.latest_score ? (
                           <div>
                             <span className="font-semibold text-slate-900">
@@ -394,13 +394,13 @@ export function JobsView({
           )}
         </section>
 
-        <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5">
+        <section className="surface-card p-5 lg:col-span-5">
           {!selectedJob ? (
             <p className="text-sm text-slate-500">
               Select a job row to inspect score evidence, requirements, and record an application.
             </p>
           ) : (
-            <div className="space-y-4">
+            <div key={selectedJob.id} className="panel-reveal space-y-4">
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -433,7 +433,7 @@ export function JobsView({
               </div>
 
               {selectedJob.latest_score && (
-                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+                <div className="rounded-md border border-slate-200 bg-slate-50/80 p-3.5 text-xs space-y-1.5 tabular-nums">
                   <div className="font-semibold text-slate-900">
                     Fit {selectedJob.latest_score.score}/100 [range{" "}
                     {selectedJob.latest_score.fit_lower}–{selectedJob.latest_score.fit_upper},{" "}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { ApplicationsView } from "./components/ApplicationsView";
 import { DiscoverView } from "./components/DiscoverView";
@@ -7,6 +7,7 @@ import { JobsView } from "./components/JobsView";
 import { ProfileView } from "./components/ProfileView";
 import { ReviewQueueView } from "./components/ReviewQueueView";
 import { SourcesView } from "./components/SourcesView";
+import { ToastStack, type ToastMessage } from "./components/ToastStack";
 import { TodayView } from "./components/TodayView";
 import type {
   ApplicationAttemptItem,
@@ -41,8 +42,17 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("jobs");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastIdRef = useRef(1);
+
+  const pushToast = useCallback((kind: ToastMessage["kind"], text: string) => {
+    const id = toastIdRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, kind, text }]);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [jobs, setJobs] = useState<JobListItem[]>([]);
@@ -61,7 +71,6 @@ export function App() {
   const [inboxItems, setInboxItems] = useState<InboxReviewItem[]>([]);
 
   const refreshAll = useCallback(async () => {
-    setError(null);
     try {
       const [h, j, r, src, disc, prof, a, atts, aw, ident, qas, t, inbox] = await Promise.all([
         api.getHealth(),
@@ -92,11 +101,11 @@ export function App() {
       setTasks(t);
       setInboxItems(inbox);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load dashboard data");
+      pushToast("error", err instanceof Error ? err.message : "Failed to load dashboard data");
     } finally {
       setLoading(false);
     }
-  }, [inboxFilter]);
+  }, [inboxFilter, pushToast]);
 
   useEffect(() => {
     void refreshAll();
@@ -126,14 +135,12 @@ export function App() {
 
   async function runAction(fn: () => Promise<void>, successMessage?: string) {
     setBusy(true);
-    setError(null);
-    setNotice(null);
     try {
       await fn();
       await refreshAll();
-      if (successMessage) setNotice(successMessage);
+      if (successMessage) pushToast("success", successMessage);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Action failed");
+      pushToast("error", err instanceof Error ? err.message : "Action failed");
     } finally {
       setBusy(false);
     }
@@ -150,31 +157,50 @@ export function App() {
     a.download = `jobs_export.${fmt}`;
     a.click();
     URL.revokeObjectURL(blobUrl);
-    setNotice(`Exported jobs_export.${fmt}.`);
+    pushToast("success", `Exported jobs_export.${fmt}.`);
   }
 
   const needsLinkCount = jobs.filter((j) => j.queue_state === "needs_link").length;
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
+    <div className="min-h-screen bg-[#fafafa] text-slate-900">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div>
-            <h1 className="text-lg font-semibold text-slate-900">Job Intelligence Engine</h1>
-            <p className="text-xs text-slate-500">
-              Local-first workspace • Explicit approval required for sources, evidence, and applications
-            </p>
+          <div className="flex items-center gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-semibold tracking-tight text-slate-900">
+                  Job Intelligence Engine
+                </h1>
+                {health && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        health.database_ready ? "bg-emerald-500" : "bg-amber-500"
+                      }`}
+                    />
+                    {health.config.enable_form_assistant ? "HITL Agent Ready" : "Discovery Mode"}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500">
+                Local-first privacy • Human Hard Stops on source approval, screening drafts &amp; submit
+              </p>
+            </div>
           </div>
-          <nav className="flex flex-wrap items-center gap-1.5">
+          <nav className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200/80 bg-slate-100/70 p-1">
             {(
               [
                 ["jobs", `Ranked Jobs (${jobs.length})`],
                 ["queue", `Needs Link (${needsLinkCount})`],
-                ["discover", discoveryStatus?.worker.active ? "Discover • Running" : "Discover"],
+                ["discover", discoveryStatus?.worker.active ? "Discover • Live" : "Discover"],
                 ["sources", `Sources (${sourcesData?.sources.length ?? 0})`],
                 ["profile", "Profile"],
                 ["today", "Today"],
-                ["applications", `Applications (${applications.length})`],
+                [
+                  "applications",
+                  `Applications (${applications.length}${attempts.length ? ` • ${attempts.length}` : ""})`,
+                ],
                 ["inbox", "Inbox"],
               ] as [TabId, string][]
             ).map(([tab, label]) => (
@@ -182,10 +208,10 @@ export function App() {
                 key={tab}
                 type="button"
                 onClick={() => setActiveTab(tab)}
-                className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+                className={`rounded-md px-2.5 py-1 text-xs font-medium tabular-nums ${
                   activeTab === tab
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-700 hover:bg-slate-100"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 {label}
@@ -195,7 +221,7 @@ export function App() {
               type="button"
               disabled={busy}
               onClick={() => void refreshAll()}
-              className="ml-2 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="ml-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               Refresh
             </button>
@@ -204,31 +230,6 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-4 px-4 py-6 sm:px-6">
-        {error && (
-          <div className="flex items-center justify-between rounded-md border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={() => setError(null)}
-              className="text-xs font-medium underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {notice && (
-          <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
-            <span>{notice}</span>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="text-xs font-medium underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
 
         {loading ? (
           <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
@@ -254,11 +255,10 @@ export function App() {
             resumes={resumes}
             selectedJob={selectedJob}
             onSelectJob={async (jobId: number) => {
-              setError(null);
               try {
                 setSelectedJob(await api.getJob(jobId));
               } catch (err) {
-                setError(err instanceof Error ? err.message : "Failed to load job details");
+                pushToast("error", err instanceof Error ? err.message : "Failed to load job details");
               }
             }}
             onTriage={(jobId: number, status: TriageStatus) =>
@@ -281,7 +281,7 @@ export function App() {
             onRankAll={() =>
               runAction(async () => {
                 const res = await api.rankJobs();
-                setNotice(`Ranked ${res.ranked_count} active jobs (${res.cache_hits} cached).`);
+                pushToast("success", `Ranked ${res.ranked_count} active jobs (${res.cache_hits} cached).`);
               })
             }
             onImportJob={(payload) =>
@@ -294,15 +294,16 @@ export function App() {
               runAction(async () => {
                 const res = await api.createApplication(payload);
                 const warn = res.warnings.length ? ` Warning: ${res.warnings.join(" ")}` : "";
-                setNotice(`Recorded confirmed application #${res.application_id}.${warn}`);
+                pushToast("success", `Recorded confirmed application #${res.application_id}.${warn}`);
               })
             }
             onPrepareAttempt={(payload) =>
               runAction(async () => {
                 const att = await api.prepareAttempt(payload);
                 setActiveTab("applications");
-                setNotice(
-                  `Prepared HITL Attempt #${att.id} (Hard Stop 1 passed). Launch Prefill from Applications tab.`,
+                pushToast(
+                  "success",
+                  `Prepared HITL Attempt #${att.id} (Hard Stop 1 passed). Launch Prefill in Applications.`,
                 );
               })
             }
@@ -324,7 +325,7 @@ export function App() {
             onRankAll={() =>
               runAction(async () => {
                 const res = await api.rankJobs();
-                setNotice(`Ranked ${res.ranked_count} active jobs.`);
+                pushToast("success", `Ranked ${res.ranked_count} active jobs.`);
               })
             }
             busy={busy}
@@ -346,15 +347,16 @@ export function App() {
             onIntakeUrls={(urlsText) =>
               runAction(async () => {
                 const res = await api.intakeUrls(urlsText);
-                setNotice(
-                  `URLs processed: ${res.jobs_created_or_updated} jobs, ${res.saved_source_reviews} saved for source review, ${res.restricted_count} restricted.`,
+                pushToast(
+                  "success",
+                  `URLs processed: ${res.jobs_created_or_updated} jobs, ${res.saved_source_reviews} source reviews, ${res.restricted_count} restricted.`,
                 );
               })
             }
             onIntakePost={(payload) =>
               runAction(async () => {
                 const res = await api.intakeHiringPost(payload);
-                setNotice(`Saved hiring post (job #${res.job_id}, queue=${res.queue_state}).`);
+                pushToast("success", `Saved hiring post (job #${res.job_id}, queue=${res.queue_state}).`);
               })
             }
             busy={busy}
@@ -383,7 +385,8 @@ export function App() {
               runAction(async () => {
                 const res = await api.importProfile(payload);
                 const warn = res.warning ? ` Warning: ${res.warning}` : "";
-                setNotice(
+                pushToast(
+                  "success",
                   `Imported source #${res.source_id} (${res.proposed_count} claims proposed, ${res.conflicting_count} conflicts).${warn}`,
                 );
               })
@@ -391,13 +394,14 @@ export function App() {
             onReview={(payload) =>
               runAction(async () => {
                 const res = await api.reviewProfileEvidence(payload);
-                setNotice(`Updated evidence: approved=${res.approved}, rejected=${res.rejected}.`);
+                pushToast("success", `Updated evidence: approved=${res.approved}, rejected=${res.rejected}.`);
               })
             }
             onBuildSnapshot={(prefs) =>
               runAction(async () => {
                 const res = await api.buildProfileSnapshot(prefs);
-                setNotice(
+                pushToast(
+                  "success",
                   `Built verified snapshot v${res.version_number} (${res.master_verified_skills.length} skills).`,
                 );
               })
@@ -405,7 +409,8 @@ export function App() {
             onDeleteSource={(sourceId) =>
               runAction(async () => {
                 const res = await api.deleteProfileSource(sourceId);
-                setNotice(
+                pushToast(
+                  "success",
                   `Deleted source #${res.source_id} (invalidated ${res.invalidated_scores} cached scores).`,
                 );
               })
@@ -445,7 +450,7 @@ export function App() {
             onConfirmAttemptSubmitted={(attemptId) =>
               runAction(async () => {
                 const res = await api.confirmAttemptSubmitted(attemptId, true);
-                setNotice(`Confirmed submitted application #${res.application_id}.`);
+                pushToast("success", `Confirmed submitted application #${res.application_id}.`);
               })
             }
             onAbortAttempt={(attemptId) =>
@@ -470,13 +475,14 @@ export function App() {
               runAction(async () => {
                 const res = await api.resolveInboxItem(emailId, payload);
                 const warn = res.warnings.length ? ` (${res.warnings.join(" ")})` : "";
-                setNotice(`Inbox item #${emailId} ${res.review_state.toLowerCase()}.${warn}`);
+                pushToast("success", `Inbox item #${emailId} ${res.review_state.toLowerCase()}.${warn}`);
               })
             }
             busy={busy}
           />
         )}
       </main>
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

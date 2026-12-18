@@ -68,7 +68,7 @@ export function ApplicationsView({
 
   return (
     <div className="space-y-6">
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
+      <section className="surface-card p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
@@ -98,7 +98,7 @@ export function ApplicationsView({
               const isTerminal =
                 att.status === "submitted_confirmed" || att.status === "aborted";
               return (
-                <div key={att.id} className="rounded-md border border-slate-200 p-4 space-y-3">
+                <div key={att.id} className="card-hover rounded-md border border-slate-200/90 p-4 space-y-3 tabular-nums">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-sm font-semibold text-slate-900">
@@ -222,7 +222,7 @@ export function ApplicationsView({
         )}
       </section>
 
-      <section className="rounded-lg border border-slate-200 bg-white p-5">
+      <section className="surface-card p-5">
       <div className="mb-4 flex items-center justify-between">
         <div>
           <h2 className="text-base font-semibold text-slate-900">Confirmed Applications</h2>
@@ -243,7 +243,7 @@ export function ApplicationsView({
           {applications.map((app) => {
             const isExpanded = expandedId === app.id;
             return (
-              <div key={app.id} className="rounded-md border border-slate-200 p-4">
+              <div key={app.id} className="card-hover rounded-md border border-slate-200/90 p-4 tabular-nums">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="text-sm font-semibold text-slate-900">
@@ -281,7 +281,7 @@ export function ApplicationsView({
                 </div>
 
                 {isExpanded && (
-                  <div className="mt-4 border-t border-slate-100 pt-3 space-y-3">
+                  <div className="panel-reveal mt-4 border-t border-slate-100 pt-3 space-y-3">
                     <ul className="space-y-1.5 text-xs">
                       {app.events.map((ev) => (
                         <li key={ev.id} className="text-slate-700">

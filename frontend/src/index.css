@@ -1,1 +1,133 @@
 @import "tailwindcss";
+
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --surface-card: #ffffff;
+  --surface-canvas: #fafafa;
+  --hairline: rgba(15, 23, 42, 0.09);
+}
+
+html {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  text-rendering: optimizeLegibility;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile button press feedback without transition: all */
+button:not(:disabled),
+a.btn-tactile {
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+button:not(:disabled):active,
+a.btn-tactile:active {
+  transform: scale(0.97);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.18);
+}
+
+/* Gate hover elevations to precision pointer devices so touch taps never stick */
+@media (hover: hover) and (pointer: fine) {
+  .row-hover {
+    transition: background-color 130ms ease;
+  }
+  .row-hover:hover {
+    background-color: rgba(241, 245, 249, 0.75);
+  }
+  .card-hover {
+    transition:
+      border-color 160ms ease,
+      box-shadow 160ms ease;
+  }
+  .card-hover:hover {
+    border-color: rgba(15, 23, 42, 0.16);
+  }
+}
+
+/* Craft card container */
+.surface-card {
+  background: var(--surface-card);
+  border: 1px solid var(--hairline);
+  border-radius: 0.625rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+/* Sonner-style interruptible toast transitions (never scale(0), never keyframes) */
+.toast-item {
+  opacity: 0;
+  transform: translateY(14px) scale(0.97);
+  transition:
+    transform 360ms var(--ease-out),
+    opacity 280ms ease;
+}
+
+.toast-item[data-visible="true"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.toast-item[data-closing="true"] {
+  opacity: 0;
+  transform: translateY(8px) scale(0.97);
+  transition:
+    transform 180ms var(--ease-out),
+    opacity 160ms ease;
+}
+
+@starting-style {
+  .toast-item[data-visible="true"] {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+}
+
+/* Smooth panel disclosure using GPU properties only */
+.panel-reveal {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+}
+
+@starting-style {
+  .panel-reveal {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:not(:disabled),
+  a.btn-tactile,
+  .toast-item,
+  .panel-reveal {
+    transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
+  }
+  button:not(:disabled):active,
+  a.btn-tactile:active,
+  .toast-item,
+  .toast-item[data-visible="true"],
+  .toast-item[data-closing="true"],
+  .panel-reveal {
+    transform: none;
+  }
+}

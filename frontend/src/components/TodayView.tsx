@@ -27,7 +27,7 @@ export function TodayView({
   return (
     <div className="space-y-6">
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="surface-card card-hover p-4 tabular-nums">
           <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
             Active Queue
           </div>
@@ -43,7 +43,7 @@ export function TodayView({
           </button>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="surface-card card-hover p-4 tabular-nums">
           <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
             Open Tasks / Deadlines
           </div>
@@ -55,7 +55,7 @@ export function TodayView({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="surface-card card-hover p-4 tabular-nums">
           <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
             Inbox Review Queue
           </div>
@@ -69,7 +69,7 @@ export function TodayView({
           </button>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="surface-card card-hover p-4">
           <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
             Local Readiness
           </div>
