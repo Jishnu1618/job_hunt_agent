@@ -23,6 +23,8 @@ from app.discovery.policy import (
 _DOM_INSPECT_SCRIPT = """
 () => {
   const MAX_TEXT = 6000;
+  const vh = window.innerHeight || 720;
+  const scrollY = Math.round(window.scrollY || 0);
   const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
     .map(el => (el.innerText || '').trim())
     .filter(Boolean)
@@ -78,10 +80,28 @@ _DOM_INSPECT_SCRIPT = """
     });
   }
 
-  for (const el of document.querySelectorAll('a[href], button')) {
+  // Viewport-aware selection for links/buttons so scrolling reveals items past the first 60 nodes.
+  const actionCandidates = [];
+  const allControls = Array.from(document.querySelectorAll('a[href], button'));
+  for (let idx = 0; idx < allControls.length; idx++) {
+    const el = allControls[idx];
     const rawText = el.innerText || el.getAttribute('aria-label') || '';
     const text = rawText.replace(/\\s+/g, ' ').trim();
     if (!text) continue;
+    const rect = el.getBoundingClientRect();
+    let dist = 0;
+    if (rect.bottom < 0) dist = Math.abs(rect.bottom);
+    else if (rect.top > vh) dist = rect.top - vh;
+    actionCandidates.push({ el, text, idx, dist });
+  }
+  actionCandidates.sort((a, b) => (a.dist - b.dist) || (a.idx - b.idx));
+
+  const selected = actionCandidates.slice(0, Math.max(0, 60 - elements.length));
+  selected.sort((a, b) => a.idx - b.idx);
+
+  for (const item of selected) {
+    const el = item.el;
+    const text = item.text;
     const tag = el.tagName.toLowerCase();
     const href = tag === 'a' ? el.getAttribute('href') : null;
     const rel = el.getAttribute('rel') || '';
@@ -106,9 +126,9 @@ _DOM_INSPECT_SCRIPT = """
       href,
       options: [],
     });
-    if (elements.length >= 60) break;
   }
 
+  const maxY = Math.max(0, (document.documentElement?.scrollHeight || 0) - vh);
   const clone = document.body ? document.body.cloneNode(true) : null;
   let visibleText = '';
   if (clone) {
@@ -116,16 +136,23 @@ _DOM_INSPECT_SCRIPT = """
     for (const bad of clone.querySelectorAll(stripSel)) {
       bad.remove();
     }
-    visibleText = (clone.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, MAX_TEXT);
+    const fullText = (clone.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (fullText.length <= MAX_TEXT || maxY <= 0) {
+      visibleText = fullText.slice(0, MAX_TEXT);
+    } else {
+      const ratio = Math.min(1, Math.max(0, scrollY / maxY));
+      const maxOffset = Math.max(0, fullText.length - MAX_TEXT);
+      const start = Math.max(0, Math.round(ratio * maxOffset));
+      visibleText = fullText.slice(start, start + MAX_TEXT);
+    }
   }
 
-  const maxY = (document.documentElement?.scrollHeight || 0) - (window.innerHeight || 0);
   return {
     title: (document.title || '').trim(),
     headings,
     elements,
     visible_text: visibleText,
-    scroll_y: Math.round(window.scrollY || 0),
+    scroll_y: scrollY,
     scroll_max: Math.round(maxY),
   };
 }

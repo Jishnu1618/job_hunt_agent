@@ -1,12 +1,16 @@
 import type {
+  ApplicationAttemptItem,
   ApplicationItem,
+  ApplicationWorkerStatus,
   DiscoveryStatusResponse,
   HealthResponse,
   InboxReviewItem,
   JobDetail,
   JobListItem,
+  LocalIdentityConfig,
   ProfileOverviewResponse,
   ProfileSourceType,
+  QaBankItem,
   QueueState,
   ResumeOption,
   SourceConfigItem,
@@ -343,4 +347,74 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ status }),
     }),
+
+  listAttempts: () => apiRequest<ApplicationAttemptItem[]>("/api/applications/attempts"),
+
+  getApplicationWorkerStatus: () =>
+    apiRequest<ApplicationWorkerStatus>("/api/applications/worker-status"),
+
+  prepareAttempt: (payload: { job_id: number; resume_id?: number | null }) =>
+    apiRequest<ApplicationAttemptItem>("/api/applications/attempts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  runAttempt: (attemptId: number, headless = false) =>
+    apiRequest<ApplicationWorkerStatus>(`/api/applications/attempts/${attemptId}/run`, {
+      method: "POST",
+      body: JSON.stringify({ headless }),
+    }),
+
+  approveAttemptFields: (
+    attemptId: number,
+    decisions: Array<{
+      field_fill_id: number;
+      decision: "approve" | "reject" | "skip";
+      approved_value?: string | null;
+    }>,
+  ) =>
+    apiRequest<ApplicationAttemptItem>(
+      `/api/applications/attempts/${attemptId}/approve-fields`,
+      { method: "POST", body: JSON.stringify({ decisions }) },
+    ),
+
+  confirmAttemptSubmitted: (attemptId: number, confirmed: boolean) =>
+    apiRequest<{
+      application_id: number;
+      job_id: number;
+      recruitment_status: string;
+      warnings: string[];
+    }>(`/api/applications/attempts/${attemptId}/confirm-submitted`, {
+      method: "POST",
+      body: JSON.stringify({ confirmed }),
+    }),
+
+  abortAttempt: (attemptId: number) =>
+    apiRequest<ApplicationAttemptItem>(`/api/applications/attempts/${attemptId}/abort`, {
+      method: "POST",
+    }),
+
+  getLocalIdentity: () => apiRequest<LocalIdentityConfig>("/api/profile/identity"),
+
+  patchLocalIdentity: (payload: Partial<LocalIdentityConfig>) =>
+    apiRequest<LocalIdentityConfig>("/api/profile/identity", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  listQaBank: () => apiRequest<QaBankItem[]>("/api/profile/qa-bank"),
+
+  upsertQaBank: (payload: {
+    question_pattern: string;
+    answer_text: string;
+    canonical_key?: string | null;
+    approved?: boolean;
+  }) =>
+    apiRequest<QaBankItem>("/api/profile/qa-bank", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteQaBank: (entryId: number) =>
+    apiRequest<{ deleted_id: number }>(`/api/profile/qa-bank/${entryId}`, { method: "DELETE" }),
 };

@@ -320,3 +320,79 @@ export interface TaskItem {
   status: TaskStatus;
   event_id: number | null;
 }
+
+export interface ApplicationFieldFillItem {
+  id: number;
+  page_step: number;
+  element_id: string | null;
+  field_key: string;
+  field_label: string;
+  field_kind: string;
+  source_type: string;
+  evidence_ids: string[];
+  proposed_value: string;
+  approved_value: string | null;
+  approval_status: string;
+  fill_status: string;
+  error_message: string | null;
+}
+
+export interface ApplicationAttemptItem {
+  id: number;
+  job_id: number;
+  job_title: string;
+  job_company: string;
+  resume_id: number | null;
+  resume_label: string | null;
+  target_url: string;
+  allowed_hosts: string[];
+  status: string;
+  current_page_url: string | null;
+  wizard_step: number;
+  actions_used: number;
+  llm_calls_used: number;
+  stop_reason: string | null;
+  human_reason: string | null;
+  history: string[];
+  confirmed_application_id: number | null;
+  started_at: string | null;
+  ended_at: string | null;
+  updated_at: string | null;
+  fields: ApplicationFieldFillItem[];
+}
+
+export interface ApplicationWorkerStatus {
+  active: boolean;
+  attempt_id: number | null;
+  last_error: string | null;
+  last_summary: Record<string, unknown> | null;
+}
+
+export interface LocalIdentityConfig {
+  name: string;
+  email: string;
+  phone?: string | null;
+  work_authorization?: string | null;
+  notice_period_days?: number | null;
+  expected_salary_text?: string | null;
+  portfolio_url?: string | null;
+  address_line?: string | null;
+  city?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  country?: string | null;
+  linkedin_url?: string | null;
+  github_url?: string | null;
+  highest_degree?: string | null;
+  gpa_text?: string | null;
+}
+
+export interface QaBankItem {
+  id: number;
+  question_pattern: string;
+  canonical_key: string | null;
+  answer_text: string;
+  scope: string;
+  evidence_ids: string[];
+  approved: boolean;
+}

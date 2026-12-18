@@ -29,6 +29,15 @@ class ProfileIdentity(BaseModel):
     notice_period_days: int | None = Field(default=None, ge=0)
     expected_salary_text: str | None = None
     portfolio_url: str | None = None
+    address_line: str | None = None
+    city: str | None = None
+    state: str | None = None
+    postal_code: str | None = None
+    country: str | None = None
+    linkedin_url: str | None = None
+    github_url: str | None = None
+    highest_degree: str | None = None
+    gpa_text: str | None = None
 
 
 class ProfileEducation(BaseModel):

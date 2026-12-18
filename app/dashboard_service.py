@@ -70,12 +70,19 @@ def current_profile_version(session: Session | None, settings: AppSettings) -> i
 
 
 def resolve_active_profile(session: Session, settings: AppSettings) -> CandidateProfile | None:
-    """Load CandidateProfile from profile.json or verified DB snapshot (empty fallback safe)."""
+    """Load CandidateProfile from profile.json or verified DB snapshot, plus local identity."""
+    from app.application.service import merge_identity_into_profile
+
+    base: CandidateProfile | None = None
     if settings.profile_path is not None and settings.profile_path.is_file():
         validation = validate_profile_file(settings.profile_path, resumes_dir=settings.resumes_dir)
         if validation.valid and validation.profile is not None:
-            return validation.profile
-    return load_candidate_profile_from_snapshot(session)
+            base = validation.profile
+    if base is None:
+        base = load_candidate_profile_from_snapshot(session)
+    if base is not None:
+        return merge_identity_into_profile(base, settings)
+    return None
 
 
 def empty_profile_stub() -> CandidateProfile:

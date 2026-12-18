@@ -16,6 +16,20 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import select
 
+from app.application.agent import (
+    FieldApprovalDecision,
+    approve_attempt_fields,
+    confirm_application_submitted,
+    prepare_application_attempt,
+    run_application_agent,
+)
+from app.application.qa_bank import delete_qa_entry, list_qa_entries, upsert_qa_entry
+from app.application.service import (
+    abort_application_attempt,
+    list_attempts,
+    merge_identity_into_profile,
+    serialize_attempt,
+)
 from app.backup import create_backup, restore_backup_to_dir
 from app.db import create_session_factory, create_sqlite_engine, sqlite_url_for_path
 from app.discovery.agent import run_browser_discovery
@@ -37,7 +51,7 @@ from app.discovery.scheduler import reconcile_stale_running_runs, run_multi_sour
 from app.discovery.search import RefinementBudget, run_bounded_discovery
 from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
 from app.llm import ProviderUnavailableError, build_llm_provider, get_quota_summary
-from app.models import Resume
+from app.models import ApplicationAttempt, Resume
 from app.profile import load_candidate_profile_from_snapshot, validate_profile_file
 from app.profile.ingestion import SourceType
 from app.profile.review import (
@@ -1103,6 +1117,154 @@ def _handle_applications_record(
     return 0
 
 
+def _handle_apply(settings: AppSettings, args: argparse.Namespace) -> int:
+    if settings.db_path is None or not settings.db_path.is_file():
+        print("Apply FAILED: database not initialized. Run `app.cli init` first.")
+        return 1
+
+    engine = create_sqlite_engine(settings.db_path)
+    factory = create_session_factory(engine)
+    try:
+        cmd = args.apply_command
+        if cmd == "prepare":
+            attempt = prepare_application_attempt(
+                factory,
+                settings,
+                job_id=args.job_id,
+                resume_id=args.resume_id,
+                extra_allowed_hosts=args.allow_host or None,
+            )
+            print(
+                f"Prepared ApplicationAttempt #{attempt.id} for job #{attempt.job_id}: "
+                f"status={attempt.status}, target_url={attempt.target_url}"
+            )
+            return 0
+
+        if cmd == "list":
+            with factory() as session:
+                items = list_attempts(session)
+            if not items:
+                print("No application attempts recorded.")
+                return 0
+            for item in items:
+                print(
+                    f"attempt={item['id']} job={item['job_id']} "
+                    f"[{item['status']}] {item['job_company']} - {item['job_title']} "
+                    f"(step={item['wizard_step']})"
+                )
+            return 0
+
+        if cmd == "show":
+            with factory() as session:
+                row = session.get(ApplicationAttempt, args.attempt_id)
+                if row is None:
+                    print(f"Apply FAILED: ApplicationAttempt #{args.attempt_id} not found.")
+                    return 1
+                data = serialize_attempt(session, row)
+            print(json.dumps(data, indent=2))
+            return 0
+
+        if cmd == "approve":
+            dec = FieldApprovalDecision(
+                field_fill_id=args.field_id,
+                decision=args.decision,
+                approved_value=args.value,
+            )
+            updated = approve_attempt_fields(factory, args.attempt_id, [dec])
+            print(
+                f"Updated Attempt #{updated.id}: status={updated.status}, "
+                f"field #{args.field_id} -> {args.decision}"
+            )
+            return 0
+
+        if cmd == "run":
+            from app.dashboard_service import empty_profile_stub, resolve_active_profile
+
+            with factory() as session:
+                profile = resolve_active_profile(session, settings)
+            if profile is None:
+                profile = merge_identity_into_profile(empty_profile_stub(), settings)
+            provider = build_llm_provider("ollama", settings)
+            report = run_application_agent(
+                settings=settings,
+                session_factory=factory,
+                attempt_id=args.attempt_id,
+                profile=profile,
+                provider=provider,
+                headless=bool(args.headless),
+            )
+            print(
+                f"Attempt #{report.attempt_id}: status={report.status}, "
+                f"stop_reason={report.stop_reason}, filled={report.filled_count}, "
+                f"pending_approval={report.pending_approval_count}"
+            )
+            if report.human_reason:
+                print(f"Action Required: {report.human_reason}")
+            return 0
+
+        if cmd == "confirm":
+            submitted_at = datetime.now(UTC) if args.submitted_now else None
+            res = confirm_application_submitted(
+                factory,
+                args.attempt_id,
+                confirmed=bool(args.confirm),
+                submitted_at=submitted_at,
+            )
+            print(
+                f"Confirmed submission: application=#{res.application_id}, "
+                f"job=#{res.job_id}, resume_id={res.submitted_resume_id}"
+            )
+            return 0
+
+        if cmd == "abort":
+            aborted = abort_application_attempt(factory, args.attempt_id)
+            print(f"Aborted Attempt #{aborted['id']}: status={aborted['status']}")
+            return 0
+    except (LookupError, PolicyViolationError, ProviderUnavailableError, ValueError) as exc:
+        print(f"Apply FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+    return 1
+
+
+def _handle_qa(settings: AppSettings, args: argparse.Namespace) -> int:
+    if settings.db_path is None or not settings.db_path.is_file():
+        print("QA FAILED: database not initialized. Run `app.cli init` first.")
+        return 1
+    engine = create_sqlite_engine(settings.db_path)
+    factory = create_session_factory(engine)
+    try:
+        if args.qa_command == "list":
+            entries = list_qa_entries(factory)
+            for it in entries:
+                print(
+                    f"id={it.id} approved={it.approved} key={it.canonical_key or '-'} "
+                    f"Q={it.question_pattern!r} -> A={it.answer_text!r}"
+                )
+            return 0
+        if args.qa_command == "add":
+            entry = upsert_qa_entry(
+                factory,
+                question_pattern=args.question,
+                answer_text=args.answer,
+                canonical_key=args.canonical_key,
+                approved=True,
+            )
+            print(f"Saved QA entry #{entry.id}: {entry.question_pattern!r}")
+            return 0
+        if args.qa_command == "delete":
+            delete_qa_entry(factory, args.entry_id)
+            print(f"Deleted QA entry #{args.entry_id}")
+            return 0
+    except (LookupError, ValueError) as exc:
+        print(f"QA FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI argument parser."""
     parser = argparse.ArgumentParser(prog="app.cli", description="Local-First HITL Job Engine CLI")
@@ -1286,6 +1448,48 @@ def build_parser() -> argparse.ArgumentParser:
     record_parser.add_argument("--confirm-reapply", action="store_true")
     record_parser.add_argument("--submitted-now", action="store_true")
 
+    apply_parser = subparsers.add_parser(
+        "apply", help="Prepare, run, approve, and confirm HITL job applications"
+    )
+    apply_sub = apply_parser.add_subparsers(dest="apply_command", required=True)
+
+    ap_prep = apply_sub.add_parser("prepare", help="Hard Stop 1: approve job + resume")
+    ap_prep.add_argument("job_id", type=int)
+    ap_prep.add_argument("--resume-id", type=int, default=None)
+    ap_prep.add_argument("--allow-host", action="append", default=[])
+
+    apply_sub.add_parser("list", help="List application attempts")
+    ap_show = apply_sub.add_parser("show", help="Show attempt detail JSON")
+    ap_show.add_argument("attempt_id", type=int)
+
+    ap_run = apply_sub.add_parser("run", help="Run headed/headless application form agent")
+    ap_run.add_argument("attempt_id", type=int)
+    ap_run.add_argument("--headless", action="store_true")
+
+    ap_app = apply_sub.add_parser("approve", help="Approve/edit pending screening draft")
+    ap_app.add_argument("attempt_id", type=int)
+    ap_app.add_argument("--field-id", type=int, required=True)
+    ap_app.add_argument("--decision", choices=["approve", "reject", "skip"], default="approve")
+    ap_app.add_argument("--value", default=None)
+
+    ap_conf = apply_sub.add_parser("confirm", help="Hard Stop 2: confirm manual submission")
+    ap_conf.add_argument("attempt_id", type=int)
+    ap_conf.add_argument("--confirm", action="store_true")
+    ap_conf.add_argument("--submitted-now", action="store_true")
+
+    ap_abort = apply_sub.add_parser("abort", help="Abort an application attempt")
+    ap_abort.add_argument("attempt_id", type=int)
+
+    qa_parser = subparsers.add_parser("qa", help="Manage approved local Q&A bank answers")
+    qa_sub = qa_parser.add_subparsers(dest="qa_command", required=True)
+    qa_sub.add_parser("list", help="List Q&A bank entries")
+    qa_add = qa_sub.add_parser("add", help="Add or update an approved Q&A answer")
+    qa_add.add_argument("--question", required=True)
+    qa_add.add_argument("--answer", required=True)
+    qa_add.add_argument("--canonical-key", default=None)
+    qa_del = qa_sub.add_parser("delete", help="Delete a Q&A entry")
+    qa_del.add_argument("entry_id", type=int)
+
     return parser
 
 
@@ -1362,6 +1566,10 @@ def main(
             return _handle_jobs_split(active_settings, args.job_id)
     if args.command == "applications" and args.applications_command == "record":
         return _handle_applications_record(active_settings, args, prompt_fn=prompt_fn)
+    if args.command == "apply":
+        return _handle_apply(active_settings, args)
+    if args.command == "qa":
+        return _handle_qa(active_settings, args)
 
     parser.print_help()
     return 1

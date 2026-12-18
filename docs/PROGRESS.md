@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **M0–M6 Complete** (final M6 milestone verified; live external pilot awaiting owner URLs)
-Status: M6 gate passed (`117 passed` across unit & integration fixtures, Ruff clean, React lint & production build clean, PowerShell helper scripts verified).
+Current milestone: **A5 — Dashboard Application Controls, Documentation & Pilot Prep** (M0–M6, A1–A4 Complete)
+Status: Milestones A1–A4 complete (`All checks passed!`, `14 passed` across API, CLI, batched mapper, viewport observation, and anti-submit suites); implementing A5 React UI controls and final verification.
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -35,6 +35,21 @@ Status: M6 gate passed (`117 passed` across unit & integration fixtures, Ruff cl
   - [x] M6.1: Persistent daily UTC cloud quota & token tracker (`app/llm/quota.py`), bounded single-retry backoff (`_post_with_retry`) on transient HTTP `429`/`503`/network errors across providers (`app/llm/providers.py`), `:free`-only OpenRouter enforcement, and quota visibility on `health`, `/api/health`, and `/api/discover/status`
   - [x] M6.2: Stale/abandoned `"running"` run reconciliation (`reconcile_stale_running_runs` in `app/discovery/scheduler.py`) preserving partial jobs on recovery, idempotent repeat-run verification, and `restore <archive> --to <dir>` CLI (`app/backup.py`, `app/cli.py`) including `sources.yaml` and `scoring.yaml`
   - [x] M6.3: Synthetic M6 evaluation benchmark (`app/evaluation.py` measuring top-K precision, relevant recall vs title-only baseline, and zero ineligible leakage), Windows helper scripts (`scripts/setup_windows.ps1`, `scripts/run_dashboard.ps1`, `scripts/run_discovery.ps1`), offline/Task Scheduler documentation (`README.md`), and M6 gate test suite (`tests/unit/test_m6_reliability_and_eval.py`)
+- [x] **A1 — Application Agent Data Model, Identity Extensions & Safety Policy** (`docs/APPLICATION_AGENT_IMPLEMENTATION_PLAN.md`)
+  - [x] `migrations/versions/0010_application_agent.py` adding `application_attempts`, `application_field_fills`, and `qa_bank_entries` tables plus ORM models (`app/models.py`)
+  - [x] Extended optional local form-fill fields in `ProfileIdentity` (`app/profile/validator.py`)
+  - [x] Strict `PRIVATE`-only provider gate (`assert_private_application_provider`), `click_submit`-free schema (`ApplicationActionProposal`), multi-signal `is_final_submission_button`, legal/consent lock, and resume SHA-256/path traversal guard (`app/application/policy.py`, `tests/unit/test_application_policy.py`)
+- [x] **A2 — Viewport-Aware Browser Observation & Application Form Executor**
+  - [x] Upgraded `app/discovery/browser.py` (`_DOM_INSPECT_SCRIPT`) with viewport-proximity sorting and dynamic scroll-offset `visible_text` slicing so scrollable feeds surface items beyond the first 60 nodes
+  - [x] Implemented `app/application/browser.py` (`observe_form_bounded`, `launch_application_context`, `install_application_host_route`, `execute_application_action`) with label binding, CAPTCHA/login gates, verified file uploads, and live DOM TOCTOU anti-submit re-checks (`tests/unit/test_application_browser.py`)
+- [x] **A3 — Batched Field Mapper, Approved Q&A Bank & LLM-Directed Application Agent**
+  - [x] Approved reusable Q&A bank CRUD + question matcher (`app/application/qa_bank.py`)
+  - [x] Tier 1 deterministic mapper + Tier 2 single batched `PRIVATE` LLM field mapper/grounded screening drafter (`app/application/mapper.py`)
+  - [x] LLM-directed application loop (`app/application/agent.py`) enforcing Hard Stop 1 (`prepare_application_attempt`), screening draft approval pause (`awaiting_answer_approval`), Hard Stop 2 (`ready_for_final_review` with 0 auto-submits), and manual confirmation (`confirm_application_submitted`, `tests/unit/test_application_agent.py`)
+- [x] **A4 — Application Agent FastAPI Routes, Worker Lock & CLI Commands**
+  - [x] Shared service helpers (`app/application/service.py`), local private identity persistence (`local_identity.json` merged by `resolve_active_profile`), and single-active `ApplicationWorkerManager`
+  - [x] CSRF-protected `/api/applications/attempts*`, `/api/profile/identity`, and `/api/profile/qa-bank*` routes (`app/api.py`) plus `apply` and `qa` CLI subcommands (`app/cli.py`, `tests/integration/test_application_api.py`)
+- [ ] **A5 — Dashboard UI Controls & Live Controlled Pilot Prep**
 
 ## Existing Reusable Modules vs. Conflicts Resolved
 - Preserved working foundation/discovery/ranking/API/UI modules from earlier iterations (`app/db.py`, `app/backup.py`, `app/discovery/*`, `app/ranking.py`, `app/tracking.py`, `app/api.py`, `frontend/`).
@@ -72,4 +87,4 @@ Status: M6 gate passed (`117 passed` across unit & integration fixtures, Ruff cl
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.
 
 ## Exact Next Implementation Task
-- None — M0 through M6 implementation and fixture verification are complete. Next live operational step is entirely owner-driven: configure approved URLs (`access_status: approved`, `enabled: true`) in `config/sources.yaml` (or via the Sources tab in the dashboard) and run `.\scripts\run_discovery.ps1` / `.\scripts\run_dashboard.ps1` for a live pilot.
+- A1–A4 backend, Playwright, policy, API, and CLI suites pass cleanly with zero regressions. Next: `A5` React dashboard UI controls (`JobsView`, `ApplicationsView`, `ProfileView`), ESLint/Vite build, full `pytest` regression run, and `README.md` update.

@@ -435,3 +435,96 @@ class ManualIntakeItem(Base):
         DateTime(timezone=True), nullable=False, default=utc_now
     )
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ApplicationAttempt(Base):
+    """Pre-submission HITL application preparation attempt (never auto-submitted)."""
+
+    __tablename__ = "application_attempts"
+    __table_args__ = (Index("ix_application_attempts_job_status", "job_id", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    resume_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("resumes.id", ondelete="SET NULL"), nullable=True
+    )
+    target_url: Mapped[str] = mapped_column(Text, nullable=False)
+    allowed_hosts_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="approved_to_prepare")
+    current_page_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    wizard_step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    actions_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    llm_calls_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stop_reason: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    human_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    history_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    confirmed_application_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("applications.id", ondelete="SET NULL"), nullable=True
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+    fields: Mapped[list[ApplicationFieldFill]] = relationship(
+        back_populates="attempt", cascade="all, delete-orphan"
+    )
+
+
+class ApplicationFieldFill(Base):
+    """Per-field proposed, approved, and executed fill record for an application attempt."""
+
+    __tablename__ = "application_field_fills"
+    __table_args__ = (
+        Index("ix_application_field_fills_attempt_status", "attempt_id", "approval_status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    attempt_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("application_attempts.id", ondelete="CASCADE"), nullable=False
+    )
+    page_step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    element_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    field_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    field_label: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    field_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="text")
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="profile_identity")
+    evidence_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    proposed_value: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    approved_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approval_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending_human"
+    )
+    fill_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+    attempt: Mapped[ApplicationAttempt] = relationship(back_populates="fields")
+
+
+class QaBankEntry(Base):
+    """Owner-approved reusable screening answers grounded in local profile evidence."""
+
+    __tablename__ = "qa_bank_entries"
+    __table_args__ = (Index("ix_qa_bank_entries_key_approved", "canonical_key", "approved"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    question_pattern: Mapped[str] = mapped_column(String(300), nullable=False)
+    canonical_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    answer_text: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, default="global")
+    evidence_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )

@@ -18,6 +18,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.application.agent import (
+    FieldApprovalDecision,
+    approve_attempt_fields,
+    confirm_application_submitted,
+    prepare_application_attempt,
+)
+from app.application.qa_bank import delete_qa_entry, list_qa_entries, upsert_qa_entry
+from app.application.service import (
+    ApplicationWorkerManager,
+    abort_application_attempt,
+    list_attempts,
+    load_local_identity,
+    serialize_attempt,
+    update_local_identity,
+)
 from app.dashboard_service import (
     DiscoveryWorkerManager,
     build_pii_free_export,
@@ -48,7 +63,7 @@ from app.discovery.policy import PolicyViolationError
 from app.discovery.service import import_manual_job
 from app.inbox import list_inbox_review_items, resolve_inbox_item
 from app.llm import LLMProvider, ProviderUnavailableError, build_llm_provider, get_quota_summary
-from app.models import Application, DiscoveryRun, Job, Resume
+from app.models import Application, ApplicationAttempt, DiscoveryRun, Job, Resume
 from app.profile.ingestion import SourceType
 from app.profile.review import (
     build_verified_profile_snapshot,
@@ -253,6 +268,87 @@ class IntakePasteRequest(BaseModel):
     location: str | None = Field(default=None, max_length=200)
 
 
+class PrepareAttemptRequest(BaseModel):
+    """Hard Stop 1 payload for POST /api/applications/attempts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: int = Field(ge=1)
+    resume_id: int | None = Field(default=None, ge=1)
+    extra_allowed_hosts: list[str] = Field(default_factory=list, max_length=10)
+
+
+class RunAttemptRequest(BaseModel):
+    """Payload for POST /api/applications/attempts/{attempt_id}/run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    headless: bool = False
+
+
+class FieldDecisionInput(BaseModel):
+    """One owner decision on a mapped field or screening draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field_fill_id: int = Field(ge=1)
+    decision: Literal["approve", "reject", "skip"]
+    approved_value: str | None = Field(default=None, max_length=4000)
+
+
+class ApproveAttemptFieldsRequest(BaseModel):
+    """Payload for POST /api/applications/attempts/{attempt_id}/approve-fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decisions: list[FieldDecisionInput] = Field(min_length=1, max_length=60)
+
+
+class ConfirmSubmittedRequest(BaseModel):
+    """Hard Stop 2 payload for POST /api/applications/attempts/{attempt_id}/confirm-submitted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: bool = False
+    submitted_at: datetime | None = None
+
+
+class QaBankUpsertRequest(BaseModel):
+    """Payload for POST /api/profile/qa-bank."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question_pattern: str = Field(min_length=1, max_length=300)
+    answer_text: str = Field(min_length=1, max_length=4000)
+    canonical_key: str | None = Field(default=None, max_length=120)
+    scope: str = Field(default="global", max_length=32)
+    evidence_ids: list[str] = Field(default_factory=list, max_length=10)
+    approved: bool = True
+
+
+class LocalIdentityPatchRequest(BaseModel):
+    """Payload for PATCH /api/profile/identity (extended private form fields)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1)
+    email: str | None = Field(default=None, min_length=3)
+    phone: str | None = None
+    work_authorization: str | None = None
+    notice_period_days: int | None = Field(default=None, ge=0)
+    expected_salary_text: str | None = None
+    portfolio_url: str | None = None
+    address_line: str | None = None
+    city: str | None = None
+    state: str | None = None
+    postal_code: str | None = None
+    country: str | None = None
+    linkedin_url: str | None = None
+    github_url: str | None = None
+    highest_degree: str | None = None
+    gpa_text: str | None = None
+
+
 def _extract_host_without_port(raw_host: str) -> str:
     stripped = raw_host.strip()
     if stripped.startswith("["):
@@ -294,6 +390,9 @@ def create_app(
     sync_discovery_for_test: bool = False,
     allow_loopback_discovery_for_tests: bool = False,
     http_client_override: httpx.Client | None = None,
+    application_runner: Any | None = None,
+    sync_application_for_test: bool = False,
+    allow_loopback_application_for_tests: bool = False,
 ) -> FastAPI:
     """Create the local-only FastAPI application with Host, Origin, auth, and CSRF guards."""
     active_settings = settings or load_settings()
@@ -326,6 +425,7 @@ def create_app(
     app.state.api_token = resolved_api_token
     app.state.csrf_token = resolved_csrf_token
     app.state.worker = DiscoveryWorkerManager()
+    app.state.app_worker = ApplicationWorkerManager()
 
     @app.middleware("http")
     async def enforce_local_security(request: Request, call_next):
@@ -784,6 +884,70 @@ def create_app(
         except LookupError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    @app.get("/api/profile/identity")
+    def api_get_profile_identity() -> dict[str, object]:
+        return load_local_identity(active_settings).model_dump(mode="json")
+
+    @app.patch("/api/profile/identity")
+    def api_patch_profile_identity(payload: LocalIdentityPatchRequest) -> dict[str, object]:
+        updates = payload.model_dump(exclude_unset=True)
+        try:
+            updated = update_local_identity(active_settings, updates)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return updated.model_dump(mode="json")
+
+    @app.get("/api/profile/qa-bank")
+    def api_list_qa_bank(factory: DbFactory) -> list[dict[str, object]]:
+        items = list_qa_entries(factory)
+        return [
+            {
+                "id": it.id,
+                "question_pattern": it.question_pattern,
+                "canonical_key": it.canonical_key,
+                "answer_text": it.answer_text,
+                "scope": it.scope,
+                "evidence_ids": it.evidence_ids,
+                "approved": it.approved,
+            }
+            for it in items
+        ]
+
+    @app.post("/api/profile/qa-bank", status_code=status.HTTP_201_CREATED)
+    def api_upsert_qa_bank(
+        payload: QaBankUpsertRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            it = upsert_qa_entry(
+                factory,
+                question_pattern=payload.question_pattern,
+                answer_text=payload.answer_text,
+                canonical_key=payload.canonical_key,
+                scope=payload.scope,
+                evidence_ids=payload.evidence_ids,
+                approved=payload.approved,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return {
+            "id": it.id,
+            "question_pattern": it.question_pattern,
+            "canonical_key": it.canonical_key,
+            "answer_text": it.answer_text,
+            "scope": it.scope,
+            "evidence_ids": it.evidence_ids,
+            "approved": it.approved,
+        }
+
+    @app.delete("/api/profile/qa-bank/{entry_id}")
+    def api_delete_qa_bank(entry_id: int, factory: DbFactory) -> dict[str, int]:
+        try:
+            delete_qa_entry(factory, entry_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return {"deleted_id": entry_id}
+
     @app.post("/api/discovery/runs")
     def api_start_discovery(
         request: Request,
@@ -989,6 +1153,164 @@ def create_app(
         except LookupError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         return {"id": job.id, "triage_status": job.triage_status}
+
+    @app.get("/api/applications/worker-status")
+    def api_application_worker_status() -> dict[str, object]:
+        app_worker: ApplicationWorkerManager = app.state.app_worker
+        return app_worker.status()
+
+    @app.get("/api/applications/attempts")
+    def api_list_application_attempts(factory: DbFactory) -> list[dict[str, object]]:
+        with factory() as session:
+            return list_attempts(session)
+
+    @app.get("/api/applications/attempts/{attempt_id}")
+    def api_get_application_attempt(attempt_id: int, factory: DbFactory) -> dict[str, object]:
+        with factory() as session:
+            row = session.get(ApplicationAttempt, attempt_id)
+            if row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"ApplicationAttempt #{attempt_id} not found",
+                )
+            return serialize_attempt(session, row)
+
+    @app.post("/api/applications/attempts", status_code=status.HTTP_201_CREATED)
+    def api_prepare_application_attempt(
+        payload: PrepareAttemptRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            attempt = prepare_application_attempt(
+                factory,
+                active_settings,
+                job_id=payload.job_id,
+                resume_id=payload.resume_id,
+                extra_allowed_hosts=payload.extra_allowed_hosts,
+                allow_loopback_for_tests=allow_loopback_application_for_tests,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except (PolicyViolationError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        with factory() as session:
+            row = session.get(ApplicationAttempt, attempt.id)
+            if row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="ApplicationAttempt not persisted",
+                )
+            return serialize_attempt(session, row)
+
+    @app.post("/api/applications/attempts/{attempt_id}/run")
+    def api_run_application_attempt(
+        attempt_id: int,
+        factory: DbFactory,
+        payload: RunAttemptRequest | None = None,
+    ) -> dict[str, object]:
+        if not active_settings.enable_form_assistant:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Form assistant is disabled (JOB_ENGINE_ENABLE_FORM_ASSISTANT=false).",
+            )
+        app_worker: ApplicationWorkerManager = app.state.app_worker
+        with factory() as session:
+            row = session.get(ApplicationAttempt, attempt_id)
+            if row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"ApplicationAttempt #{attempt_id} not found",
+                )
+            active_profile = resolve_active_profile(session, active_settings)
+            if active_profile is None:
+                from app.dashboard_service import empty_profile_stub
+
+                active_profile = empty_profile_stub()
+                from app.application.service import merge_identity_into_profile
+
+                active_profile = merge_identity_into_profile(active_profile, active_settings)
+
+        req_headless = payload.headless if payload is not None else False
+        try:
+            state = app_worker.start(
+                attempt_id=attempt_id,
+                session_factory=factory,
+                settings=active_settings,
+                profile=active_profile,
+                headless=req_headless,
+                llm_provider=llm_provider_override,
+                runner_fn=application_runner,
+                sync_for_test=sync_application_for_test,
+                allow_loopback_for_tests=allow_loopback_application_for_tests,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return state
+
+    @app.post("/api/applications/attempts/{attempt_id}/approve-fields")
+    def api_approve_attempt_fields(
+        attempt_id: int,
+        payload: ApproveAttemptFieldsRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        decisions = [
+            FieldApprovalDecision(
+                field_fill_id=d.field_fill_id,
+                decision=d.decision,
+                approved_value=d.approved_value,
+            )
+            for d in payload.decisions
+        ]
+        try:
+            approve_attempt_fields(factory, attempt_id, decisions)
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        with factory() as session:
+            row = session.get(ApplicationAttempt, attempt_id)
+            if row is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+            return serialize_attempt(session, row)
+
+    @app.post("/api/applications/attempts/{attempt_id}/confirm-submitted")
+    def api_confirm_attempt_submitted(
+        attempt_id: int,
+        payload: ConfirmSubmittedRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            res = confirm_application_submitted(
+                factory,
+                attempt_id,
+                confirmed=payload.confirmed,
+                submitted_at=payload.submitted_at,
+            )
+        except DuplicateApplicationError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return {
+            "application_id": res.application_id,
+            "job_id": res.job_id,
+            "recruitment_status": res.recruitment_status,
+            "submitted_resume_id": res.submitted_resume_id,
+            "warnings": res.warnings,
+        }
+
+    @app.post("/api/applications/attempts/{attempt_id}/abort")
+    def api_abort_attempt(attempt_id: int, factory: DbFactory) -> dict[str, object]:
+        app_worker: ApplicationWorkerManager = app.state.app_worker
+        app_worker.request_abort(active_settings)
+        try:
+            return abort_application_attempt(factory, attempt_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     @app.get("/api/applications")
     def api_list_applications(
