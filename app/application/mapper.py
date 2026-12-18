@@ -323,12 +323,18 @@ def map_form_fields_batched(
         system_prompt=(
             "You map unresolved job application form fields and draft concise screening answers "
             "using ONLY the verified local candidate data provided. Never invent experience, "
-            "degrees, authorization, or evidence IDs. Return strict JSON matching "
-            "BatchedFieldMappingResponse."
+            "degrees, authorization, or evidence IDs. Respond strictly with ONE JSON object "
+            "matching this exact schema (NO extra keys):\n"
+            '{"mappings": [{"element_id": "<exact element_id>", '
+            '"canonical_key": "<one of allowed_canonical_keys>", '
+            '"draft_answer": "<concise answer or empty string>", '
+            '"evidence_ids": ["<verified id from verified_evidence>"], '
+            '"needs_human_review": true, "reason": "<concise reason>"}]}'
         ),
         user_prompt=json.dumps(prompt_payload),
         sanitized_approved=False,
         max_tokens=1600,
+        timeout_seconds=90.0 if provider.provider_kind == "ollama" else 30.0,
     )
 
     by_id: dict[str, ProposedFieldMappingItem] = {}

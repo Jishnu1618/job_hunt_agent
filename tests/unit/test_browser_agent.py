@@ -539,3 +539,46 @@ limits:
     assert rc == 1
     out = capsys.readouterr().out
     assert "must be enabled and access_status='approved'" in out
+
+
+def test_browser_discovery_detects_anti_bot_interstitial_as_needs_human(tmp_path: Path) -> None:
+    site_dir = tmp_path / "site_bot"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    (site_dir / "index.html").write_text(
+        """
+        <html>
+          <head><title>Checking your browser before accessing. Just a moment...</title></head>
+          <body>Checking your browser before accessing example.in. Please wait...</body>
+        </html>
+        """,
+        encoding="utf-8",
+    )
+    settings, engine, factory = _init_db_workspace(tmp_path)
+    profile = _load_synthetic_profile()
+    try:
+        with _serve_fixture_site(site_dir) as port:
+            source = SourceConfig(
+                id="bot_gated",
+                name="Bot Gated Site",
+                kind="aggregator",
+                priority=1,
+                start_url=f"http://127.0.0.1:{port}/index.html",
+                allowed_hosts=["127.0.0.1"],
+                access_mode="browser",
+                access_status="approved",
+                enabled=True,
+            )
+            fake = FakeLLMProvider(responses=[])
+            report = run_browser_discovery(
+                settings=settings,
+                session_factory=factory,
+                source=source,
+                profile=profile,
+                provider=fake,
+                allow_loopback_for_tests=True,
+            )
+            assert report.status == "needs_human"
+            assert "anti_bot_challenge" in report.stop_reason
+            assert report.llm_calls_used == 0
+    finally:
+        engine.dispose()

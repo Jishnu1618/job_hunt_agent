@@ -312,10 +312,21 @@ def get_or_extract_jd(
                         "(e.g. [['Python', 'Java']]). Mark unknown/unstated items null/empty; "
                         "never invent requirements or guess graduation years. Set jd_complete=true "
                         "only if the JD appears to be a full vacancy description. "
-                        "Respond strictly with JSON matching StructuredJDExtraction."
+                        "Respond strictly with ONE JSON object matching this exact schema "
+                        "(NO extra keys):\n"
+                        '{"required_skill_groups": [["Skill"]], "preferred_skills": ["Skill"], '
+                        '"min_years_experience": null, "max_years_experience": null, '
+                        '"experience_vague": false, "required_education": null, '
+                        '"graduation_years": [], "role_family": null, '
+                        '"work_arrangement": "remote|hybrid|onsite|unknown", '
+                        '"locations": [], "work_authorization_constraints": [], '
+                        '"responsibilities": [], "domain_keywords": [], '
+                        '"evidence_quotes": [{"requirement": "...", "quote": "..."}], '
+                        '"jd_complete": true}'
                     ),
                     user_prompt=json.dumps({"title": title, "jd_text": jd_text[:10000]}),
                     max_tokens=1024,
+                    timeout_seconds=90.0 if provider.provider_kind == "ollama" else 30.0,
                 )
             )
             parsed = parse_structured_json(resp.raw_text, StructuredJDExtraction)
