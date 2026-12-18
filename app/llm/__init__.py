@@ -20,6 +20,11 @@ from app.llm.providers import (
     OpenRouterProvider,
     build_llm_provider,
 )
+from app.llm.quota import (
+    ProviderQuotaError,
+    ProviderQuotaTracker,
+    get_quota_summary,
+)
 
 __all__ = [
     "DataClassification",
@@ -34,8 +39,11 @@ __all__ = [
     "OllamaProvider",
     "OpenRouterProvider",
     "PrivacyPolicyError",
+    "ProviderQuotaError",
+    "ProviderQuotaTracker",
     "ProviderUnavailableError",
     "build_llm_provider",
     "enforce_llm_privacy_policy",
+    "get_quota_summary",
     "parse_structured_json",
 ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +17,7 @@ from app.llm.contracts import (
     ProviderUnavailableError,
     enforce_llm_privacy_policy,
 )
+from app.llm.quota import ProviderQuotaTracker
 from app.settings import AppSettings
 
 DEFAULT_OLLAMA_MODEL = "qwen3.5:4b"
@@ -71,6 +73,47 @@ class FakeLLMProvider:
         return LLMResponse(provider="fake", model=request.model or self.model, raw_text=raw)
 
 
+def _post_with_retry(
+    *,
+    client: httpx.Client | None,
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str] | None,
+    timeout_seconds: float,
+    max_retries: int,
+    backoff_seconds: float,
+    label: str,
+) -> httpx.Response:
+    """Execute bounded HTTP POST retries on 429/503/network errors without paid fallback."""
+    owns_client = client is None
+    active = (
+        httpx.Client(timeout=timeout_seconds, follow_redirects=False)
+        if client is None
+        else client
+    )
+    resp: httpx.Response | None = None
+    last_exc: Exception | None = None
+    try:
+        for attempt in range(max_retries + 1):
+            try:
+                resp = active.post(url, json=payload, headers=headers)
+                if resp.status_code in {429, 503} and attempt < max_retries:
+                    if backoff_seconds > 0:
+                        time.sleep(backoff_seconds)
+                    continue
+                return resp
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < max_retries and backoff_seconds > 0:
+                    time.sleep(backoff_seconds)
+        raise ProviderUnavailableError(
+            f"{label} request failed: {type(last_exc).__name__}"
+        ) from last_exc
+    finally:
+        if owns_client:
+            active.close()
+
+
 class OllamaProvider:
     """Local-only loopback Ollama structured JSON provider."""
 
@@ -82,10 +125,15 @@ class OllamaProvider:
         *,
         model: str = DEFAULT_OLLAMA_MODEL,
         client: httpx.Client | None = None,
+        max_retries: int = 1,
+        retry_backoff_seconds: float = 0.25,
     ) -> None:
         self.settings = settings
         self.model = model
         self._client = client
+        self._max_retries = max(0, max_retries)
+        self._retry_backoff = max(0.0, retry_backoff_seconds)
+        self._quota = ProviderQuotaTracker(settings)
 
     def generate_json(self, request: LLMRequest) -> LLMResponse:
         """Send a bounded local-only chat request to loopback Ollama."""
@@ -104,21 +152,16 @@ class OllamaProvider:
             ],
         }
 
-        owns_client = self._client is None
-        active = (
-            httpx.Client(timeout=request.timeout_seconds, follow_redirects=False)
-            if self._client is None
-            else self._client
+        resp = _post_with_retry(
+            client=self._client,
+            url=endpoint,
+            payload=payload,
+            headers=None,
+            timeout_seconds=request.timeout_seconds,
+            max_retries=self._max_retries,
+            backoff_seconds=self._retry_backoff,
+            label=f"Local Ollama ({self.settings.ollama_base_url})",
         )
-        try:
-            resp = active.post(endpoint, json=payload)
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(
-                f"Local Ollama unavailable at {self.settings.ollama_base_url}: {type(exc).__name__}"
-            ) from exc
-        finally:
-            if owns_client:
-                active.close()
 
         if resp.status_code != 200:
             raise ProviderUnavailableError(f"Local Ollama returned HTTP {resp.status_code}.")
@@ -131,12 +174,15 @@ class OllamaProvider:
                 "Local Ollama returned unexpected response format."
             ) from exc
 
+        prompt_tok = body.get("prompt_eval_count")
+        comp_tok = body.get("eval_count")
+        self._quota.record_call("ollama", prompt_tokens=prompt_tok, completion_tokens=comp_tok)
         return LLMResponse(
             provider="ollama",
             model=chosen_model,
             raw_text=content,
-            prompt_tokens=body.get("prompt_eval_count"),
-            completion_tokens=body.get("eval_count"),
+            prompt_tokens=prompt_tok,
+            completion_tokens=comp_tok,
         )
 
 
@@ -156,15 +202,23 @@ class _OpenAICompatibleCloudProvider:
         model: str | None = None,
         api_key: str | None = None,
         client: httpx.Client | None = None,
+        max_retries: int = 1,
+        retry_backoff_seconds: float = 0.25,
     ) -> None:
         self.settings = settings
         self.model = model or self.default_model
         self._explicit_api_key = api_key
         self._client = client
+        self._max_retries = max(0, max_retries)
+        self._retry_backoff = max(0.0, retry_backoff_seconds)
+        self._quota = ProviderQuotaTracker(settings)
 
     def generate_json(self, request: LLMRequest) -> LLMResponse:
-        """Send a strictly policy-checked PUBLIC/SANITIZED request to cloud endpoint."""
+        """Send a quota-checked, bounded-retry PUBLIC/SANITIZED request to cloud endpoint."""
         enforce_llm_privacy_policy(request, self.provider_kind, self.settings)
+        chosen_model = request.model or self.model
+        self._quota.assert_can_call(self.provider_kind, chosen_model)
+
         token = self._explicit_api_key or load_runtime_secret(self.keyring_service, self.env_var)
         if not token:
             raise ProviderUnavailableError(
@@ -172,7 +226,6 @@ class _OpenAICompatibleCloudProvider:
                 f"Set '{self.keyring_service}' in Windows Credential Manager or {self.env_var}."
             )
 
-        chosen_model = request.model or self.model
         payload = {
             "model": chosen_model,
             "temperature": 0.1,
@@ -188,21 +241,16 @@ class _OpenAICompatibleCloudProvider:
             "Content-Type": "application/json",
         }
 
-        owns_client = self._client is None
-        active = (
-            httpx.Client(timeout=request.timeout_seconds, follow_redirects=False)
-            if self._client is None
-            else self._client
+        resp = _post_with_retry(
+            client=self._client,
+            url=self.endpoint_url,
+            payload=payload,
+            headers=headers,
+            timeout_seconds=request.timeout_seconds,
+            max_retries=self._max_retries,
+            backoff_seconds=self._retry_backoff,
+            label=f"Cloud provider '{self.provider_kind}'",
         )
-        try:
-            resp = active.post(self.endpoint_url, json=payload, headers=headers)
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(
-                f"Cloud provider '{self.provider_kind}' request failed: {type(exc).__name__}"
-            ) from exc
-        finally:
-            if owns_client:
-                active.close()
 
         if resp.status_code == 429:
             raise ProviderUnavailableError(
@@ -226,12 +274,15 @@ class _OpenAICompatibleCloudProvider:
                 f"Cloud provider '{self.provider_kind}' returned malformed payload."
             ) from exc
 
+        p_tok = usage.get("prompt_tokens")
+        c_tok = usage.get("completion_tokens")
+        self._quota.record_call(self.provider_kind, prompt_tokens=p_tok, completion_tokens=c_tok)
         return LLMResponse(
             provider=self.provider_kind,
             model=chosen_model,
             raw_text=content,
-            prompt_tokens=usage.get("prompt_tokens"),
-            completion_tokens=usage.get("completion_tokens"),
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
         )
 
 
@@ -270,15 +321,23 @@ class GeminiProvider:
         model: str | None = None,
         api_key: str | None = None,
         client: httpx.Client | None = None,
+        max_retries: int = 1,
+        retry_backoff_seconds: float = 0.25,
     ) -> None:
         self.settings = settings
         self.model = model or self.default_model
         self._explicit_api_key = api_key
         self._client = client
+        self._max_retries = max(0, max_retries)
+        self._retry_backoff = max(0.0, retry_backoff_seconds)
+        self._quota = ProviderQuotaTracker(settings)
 
     def generate_json(self, request: LLMRequest) -> LLMResponse:
-        """Send a strictly policy-checked PUBLIC/SANITIZED request to Gemini REST API."""
+        """Send a quota-checked, bounded-retry PUBLIC/SANITIZED request to Gemini REST API."""
         enforce_llm_privacy_policy(request, "gemini", self.settings)
+        chosen_model = request.model or self.model
+        self._quota.assert_can_call("gemini", chosen_model)
+
         token = self._explicit_api_key or load_runtime_secret(self.keyring_service, self.env_var)
         if not token:
             raise ProviderUnavailableError(
@@ -286,8 +345,10 @@ class GeminiProvider:
                 "Set 'gemini_api_key' in Windows Credential Manager or GEMINI_API_KEY."
             )
 
-        chosen_model = request.model or self.model
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:generateContent"
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{chosen_model}:generateContent"
+        )
         payload = {
             "systemInstruction": {"parts": [{"text": request.system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": request.user_prompt}]}],
@@ -302,21 +363,16 @@ class GeminiProvider:
             "Content-Type": "application/json",
         }
 
-        owns_client = self._client is None
-        active = (
-            httpx.Client(timeout=request.timeout_seconds, follow_redirects=False)
-            if self._client is None
-            else self._client
+        resp = _post_with_retry(
+            client=self._client,
+            url=endpoint,
+            payload=payload,
+            headers=headers,
+            timeout_seconds=request.timeout_seconds,
+            max_retries=self._max_retries,
+            backoff_seconds=self._retry_backoff,
+            label="Cloud provider 'gemini'",
         )
-        try:
-            resp = active.post(endpoint, json=payload, headers=headers)
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(
-                f"Cloud provider 'gemini' request failed: {type(exc).__name__}"
-            ) from exc
-        finally:
-            if owns_client:
-                active.close()
 
         if resp.status_code == 429:
             raise ProviderUnavailableError("Cloud provider 'gemini' rate limited (429).")
@@ -341,12 +397,15 @@ class GeminiProvider:
                 "Cloud provider 'gemini' returned malformed payload."
             ) from exc
 
+        p_tok = usage.get("promptTokenCount")
+        c_tok = usage.get("candidatesTokenCount")
+        self._quota.record_call("gemini", prompt_tokens=p_tok, completion_tokens=c_tok)
         return LLMResponse(
             provider="gemini",
             model=chosen_model,
             raw_text=content,
-            prompt_tokens=usage.get("promptTokenCount"),
-            completion_tokens=usage.get("candidatesTokenCount"),
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
         )
 
 
