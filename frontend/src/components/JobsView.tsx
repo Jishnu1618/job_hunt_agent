@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { JobDetail, JobListItem, ResumeOption, TriageStatus } from "../types";
+import type { JobDetail, JobListItem, QueueState, ResumeOption, TriageStatus } from "../types";
 
 interface JobsViewProps {
   jobs: JobListItem[];
@@ -7,6 +7,8 @@ interface JobsViewProps {
   selectedJob: JobDetail | null;
   onSelectJob: (jobId: number) => Promise<void>;
   onTriage: (jobId: number, status: TriageStatus) => Promise<void>;
+  onSplitDuplicate: (jobId: number) => Promise<void>;
+  onExport: (fmt: "csv" | "json", opts: { queueState?: string; highFit?: boolean }) => Promise<void>;
   onRankAll: () => Promise<void>;
   onImportJob: (payload: {
     company: string;
@@ -34,6 +36,8 @@ export function JobsView({
   selectedJob,
   onSelectJob,
   onTriage,
+  onSplitDuplicate,
+  onExport,
   onRankAll,
   onImportJob,
   onRecordApplication,
@@ -41,6 +45,9 @@ export function JobsView({
 }: JobsViewProps) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<TriageStatus | "">("");
+  const [queueFilter, setQueueFilter] = useState<QueueState | "">("");
+  const [eligFilter, setEligFilter] = useState("");
+  const [highFitOnly, setHighFitOnly] = useState(false);
   const [sortBy, setSortBy] = useState<"score" | "newest">("score");
 
   const [importMode, setImportMode] = useState<"jd" | "url">("jd");
@@ -56,6 +63,9 @@ export function JobsView({
   const filtered = jobs
     .filter((job) => {
       if (statusFilter && job.triage_status !== statusFilter) return false;
+      if (queueFilter && job.queue_state !== queueFilter) return false;
+      if (eligFilter && job.latest_score?.eligibility !== eligFilter) return false;
+      if (highFitOnly && !job.latest_score?.high_fit) return false;
       if (!search.trim()) return true;
       const q = search.trim().toLowerCase();
       return (
@@ -66,7 +76,15 @@ export function JobsView({
     })
     .sort((a, b) => {
       if (sortBy === "score") {
-        return (b.latest_score?.score ?? -1) - (a.latest_score?.score ?? -1) || a.id - b.id;
+        const aInelig = a.latest_score?.eligibility === "ineligible" ? 1 : 0;
+        const bInelig = b.latest_score?.eligibility === "ineligible" ? 1 : 0;
+        if (aInelig !== bInelig) return aInelig - bInelig;
+        return (
+          (b.latest_score?.fit_lower ?? b.latest_score?.score ?? -1) -
+            (a.latest_score?.fit_lower ?? a.latest_score?.score ?? -1) ||
+          (b.latest_score?.score ?? -1) - (a.latest_score?.score ?? -1) ||
+          a.id - b.id
+        );
       }
       return b.id - a.id;
     });
@@ -206,22 +224,79 @@ export function JobsView({
                 <option value="ARCHIVED">ARCHIVED</option>
               </select>
               <select
+                value={queueFilter}
+                onChange={(e) => setQueueFilter(e.target.value as QueueState | "")}
+                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+              >
+                <option value="">All queues</option>
+                <option value="ready">ready</option>
+                <option value="needs_link">needs_link</option>
+                <option value="needs_review">needs_review</option>
+                <option value="unscreened">unscreened</option>
+              </select>
+              <select
+                value={eligFilter}
+                onChange={(e) => setEligFilter(e.target.value)}
+                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
+              >
+                <option value="">All eligibility</option>
+                <option value="eligible">eligible</option>
+                <option value="needs_review">needs_review</option>
+                <option value="ineligible">ineligible</option>
+              </select>
+              <label className="flex items-center gap-1 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={highFitOnly}
+                  onChange={(e) => setHighFitOnly(e.target.checked)}
+                />
+                High-fit
+              </label>
+              <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as "score" | "newest")}
                 className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm"
               >
-                <option value="score">Sort: Highest score</option>
+                <option value="score">Sort: Highest fit</option>
                 <option value="newest">Sort: Newest</option>
               </select>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void onRankAll()}
-              className="rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
-            >
-              Run Deterministic Rank
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onRankAll()}
+                className="rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Run Rank
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void onExport("csv", {
+                    queueState: queueFilter || undefined,
+                    highFit: highFitOnly,
+                  })
+                }
+                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Export CSV
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void onExport("json", {
+                    queueState: queueFilter || undefined,
+                    highFit: highFitOnly,
+                  })
+                }
+                className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Export JSON
+              </button>
+            </div>
           </div>
 
           {filtered.length === 0 ? (
@@ -262,9 +337,18 @@ export function JobsView({
                           <div>
                             <span className="font-semibold text-slate-900">
                               {job.latest_score.score}
+                            </span>{" "}
+                            <span className="text-xs text-slate-500">
+                              [{job.latest_score.fit_lower}–{job.latest_score.fit_upper}]
                             </span>
+                            {job.latest_score.high_fit && (
+                              <span className="ml-1 rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                HIGH FIT
+                              </span>
+                            )}
                             <div className="text-xs text-slate-500">
-                              {job.latest_score.eligibility}
+                              {job.latest_score.eligibility} •{" "}
+                              {Math.round((job.latest_score.evidence_coverage ?? 1) * 100)}% cov
                               {job.latest_score.stale ? " (stale)" : ""}
                             </div>
                           </div>
@@ -323,33 +407,76 @@ export function JobsView({
                       {selectedJob.company} • {selectedJob.location ?? "Unspecified"}
                     </p>
                   </div>
-                  {isSafeExternalHttps(selectedJob.canonical_url) && (
+                  {isSafeExternalHttps(selectedJob.direct_job_url || selectedJob.canonical_url) && (
                     <a
-                      href={selectedJob.canonical_url ?? undefined}
+                      href={(selectedJob.direct_job_url || selectedJob.canonical_url) ?? undefined}
                       target="_blank"
                       rel="noreferrer noopener"
                       className="shrink-0 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     >
-                      Open URL ↗
+                      Open Job URL ↗
                     </a>
                   )}
                 </div>
+                {selectedJob.possible_duplicate_of_id !== null && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onSplitDuplicate(selectedJob.id)}
+                    className="mt-1 text-xs text-amber-800 underline"
+                  >
+                    Mark as distinct requisition (clear possible dup #{selectedJob.possible_duplicate_of_id})
+                  </button>
+                )}
               </div>
 
               {selectedJob.latest_score && (
                 <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
                   <div className="font-semibold text-slate-900">
-                    Score {selectedJob.latest_score.score}/100 ({selectedJob.latest_score.eligibility})
-                    {selectedJob.latest_score.recommended_resume_id
-                      ? ` • Resume: ${selectedJob.latest_score.recommended_resume_id}`
-                      : " • Select resume manually"}
+                    Fit {selectedJob.latest_score.score}/100 [range{" "}
+                    {selectedJob.latest_score.fit_lower}–{selectedJob.latest_score.fit_upper},{" "}
+                    {Math.round((selectedJob.latest_score.evidence_coverage ?? 1) * 100)}% cov] (
+                    {selectedJob.latest_score.eligibility})
                   </div>
+                  <div>
+                    Recommended resume:{" "}
+                    <strong>
+                      {selectedJob.latest_score.recommended_resume_id ?? "manual select"}
+                    </strong>
+                    {selectedJob.latest_score.runner_up_resume_id &&
+                      ` • Runner-up: ${selectedJob.latest_score.runner_up_resume_id}`}
+                  </div>
+                  {selectedJob.latest_score.missing_from_recommended_resume &&
+                    selectedJob.latest_score.missing_from_recommended_resume.length > 0 && (
+                      <p className="text-amber-800">
+                        Master evidence absent from recommended resume:{" "}
+                        {selectedJob.latest_score.missing_from_recommended_resume.join(", ")}
+                      </p>
+                    )}
                   <p className="text-slate-700">{selectedJob.latest_score.rationale}</p>
                   {selectedJob.latest_score.matched_skills.length > 0 && (
                     <p className="text-emerald-800">
                       Matched: {selectedJob.latest_score.matched_skills.join(", ")}
                     </p>
                   )}
+                  {selectedJob.latest_score.evidence_pairs &&
+                    selectedJob.latest_score.evidence_pairs.length > 0 && (
+                      <div className="text-slate-700">
+                        Evidence:{" "}
+                        {selectedJob.latest_score.evidence_pairs
+                          .map(
+                            (p) =>
+                              `${p.requirement}[${p.match_state}${p.candidate_evidence_ids.length ? ":" + p.candidate_evidence_ids.join("+") : ""}]`,
+                          )
+                          .join(", ")}
+                      </div>
+                    )}
+                  {selectedJob.latest_score.synonym_matches &&
+                    selectedJob.latest_score.synonym_matches.length > 0 && (
+                      <p className="text-slate-600">
+                        Synonyms: {selectedJob.latest_score.synonym_matches.join(", ")}
+                      </p>
+                    )}
                   {selectedJob.latest_score.missing_required_skills.length > 0 && (
                     <p className="text-amber-800">
                       Missing required: {selectedJob.latest_score.missing_required_skills.join(", ")}

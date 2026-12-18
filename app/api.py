@@ -7,9 +7,10 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,14 +18,46 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.dashboard_service import (
+    DiscoveryWorkerManager,
+    build_pii_free_export,
+    build_profile_overview,
+    current_profile_version,
+    load_sources_config_or_template,
+    patch_source_config,
+    resolve_active_profile,
+    sanitize_uploaded_file,
+    save_pasted_profile_material,
+    save_sources_config,
+    serialize_job_summary,
+    upsert_source_config,
+)
 from app.db import create_session_factory, create_sqlite_engine
+from app.discovery.intake import (
+    VALID_QUEUE_STATES,
+    attach_job_link,
+    intake_bulk_urls,
+    intake_hiring_post,
+    intake_pasted_jd,
+    merge_duplicate_jobs,
+    split_possible_duplicate,
+    update_job_metadata,
+)
 from app.discovery.manual import UnsafeUrlError
-from app.discovery.service import import_manual_job, list_jobs
+from app.discovery.policy import PolicyViolationError
+from app.discovery.service import import_manual_job
 from app.inbox import list_inbox_review_items, resolve_inbox_item
-from app.models import Application, Job, Resume
-from app.profile import validate_profile_file
+from app.llm import LLMProvider, ProviderUnavailableError, build_llm_provider
+from app.models import Application, DiscoveryRun, Job, Resume
+from app.profile.ingestion import SourceType
+from app.profile.review import (
+    build_verified_profile_snapshot,
+    delete_profile_source,
+    import_profile_source,
+    review_evidence,
+)
 from app.ranking import load_scoring_config
-from app.schemas import TriageStatus
+from app.schemas import DiscoveryLimitsConfig, SourceConfig, TriageStatus
 from app.settings import AppSettings, _is_loopback_host, load_settings
 from app.tracking import (
     DuplicateApplicationError,
@@ -109,6 +142,117 @@ class UpdateTaskRequest(BaseModel):
     status: TaskStatus
 
 
+class RankJobsRequest(BaseModel):
+    """Optional payload for POST /api/jobs/rank and POST /api/rank."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    use_llm: bool = False
+    use_cache: bool = True
+
+
+class PatchJobRequest(BaseModel):
+    """Payload for PATCH /api/jobs/{id} (attach missing link or update metadata)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    direct_job_url: str | None = None
+    mark_verified: bool = False
+    title: str | None = Field(default=None, max_length=300)
+    company: str | None = Field(default=None, max_length=200)
+    location: str | None = Field(default=None, max_length=200)
+    jd_text: str | None = None
+    queue_state: str | None = None
+
+
+class SourcePatchRequest(BaseModel):
+    """Payload for PATCH /api/sources/{source_id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    access_status: Literal["pending_review", "approved", "restricted"] | None = None
+    priority: int | None = Field(default=None, ge=0, le=10)
+    start_url: str | None = None
+    allowed_hosts: list[str] | None = None
+
+
+class ProfileImportRequest(BaseModel):
+    """Payload for POST /api/profile/import using uploaded bytes, pasted text, or public URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_type: SourceType
+    label: str | None = Field(default=None, max_length=150)
+    url: str | None = None
+    content: str | None = None
+    file_name: str | None = Field(default=None, max_length=200)
+    file_base64: str | None = None
+
+
+class ProfileReviewRequest(BaseModel):
+    """Payload for POST /api/profile/review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    approve_ids: list[int] = Field(default_factory=list)
+    reject_ids: list[int] = Field(default_factory=list)
+    resolve_conflict_keep_id: int | None = Field(default=None, ge=1)
+
+
+class ProfileSnapshotRequest(BaseModel):
+    """Payload for POST /api/profile/snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role_families: list[str] = Field(default_factory=list)
+    locations: list[str] = Field(default_factory=list)
+    employment_types: list[str] = Field(default_factory=list)
+    max_required_experience_years: int = Field(default=0, ge=0, le=50)
+    avoid_roles: list[str] = Field(default_factory=list)
+    remote_preferences: list[Literal["remote", "hybrid", "onsite"]] = Field(default_factory=list)
+
+
+class StartDiscoveryRequest(BaseModel):
+    """Payload for POST /api/discovery/runs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str | None = None
+
+
+class IntakeUrlsRequest(BaseModel):
+    """Payload for POST /api/intake/urls."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    urls_text: str = Field(min_length=1, max_length=20000)
+
+
+class IntakeHiringPostRequest(BaseModel):
+    """Payload for POST /api/intake/post."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=20000)
+    post_url: str | None = None
+    company: str | None = Field(default=None, max_length=200)
+    title: str | None = Field(default=None, max_length=300)
+    location: str | None = Field(default=None, max_length=200)
+
+
+class IntakePasteRequest(BaseModel):
+    """Payload for POST /api/intake/paste."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    company: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=300)
+    jd_text: str = Field(min_length=1, max_length=40000)
+    direct_job_url: str | None = None
+    location: str | None = Field(default=None, max_length=200)
+
+
 def _extract_host_without_port(raw_host: str) -> str:
     stripped = raw_host.strip()
     if stripped.startswith("["):
@@ -139,21 +283,17 @@ def _require_db(request: Request) -> sessionmaker[Session]:
 DbFactory = Annotated[sessionmaker[Session], Depends(_require_db)]
 
 
-def _current_profile_version(settings: AppSettings) -> int:
-    if settings.profile_path is None or not settings.profile_path.is_file():
-        return 1
-    validation = validate_profile_file(settings.profile_path, resumes_dir=settings.resumes_dir)
-    if validation.profile is not None:
-        return validation.profile.profile_version
-    return 1
-
-
 def create_app(
     settings: AppSettings | None = None,
     *,
     api_token: str | None = None,
     csrf_token: str | None = None,
     frontend_dist_dir: Path | None = None,
+    discovery_runner: Any | None = None,
+    llm_provider_override: LLMProvider | None = None,
+    sync_discovery_for_test: bool = False,
+    allow_loopback_discovery_for_tests: bool = False,
+    http_client_override: httpx.Client | None = None,
 ) -> FastAPI:
     """Create the local-only FastAPI application with Host, Origin, auth, and CSRF guards."""
     active_settings = settings or load_settings()
@@ -185,6 +325,7 @@ def create_app(
     app.state.settings = active_settings
     app.state.api_token = resolved_api_token
     app.state.csrf_token = resolved_csrf_token
+    app.state.worker = DiscoveryWorkerManager()
 
     @app.middleware("http")
     async def enforce_local_security(request: Request, call_next):
@@ -237,10 +378,14 @@ def create_app(
 
     @app.get("/api/health")
     def get_health(request: Request) -> dict[str, object]:
-        db_ready = getattr(request.app.state, "session_factory", None) is not None
+        factory: sessionmaker[Session] | None = getattr(request.app.state, "session_factory", None)
+        db_ready = factory is not None
         profile_ready = bool(
             active_settings.profile_path is not None and active_settings.profile_path.is_file()
         )
+        if not profile_ready and factory is not None:
+            with factory() as session:
+                profile_ready = resolve_active_profile(session, active_settings) is not None
         scoring_ready = (active_settings.config_dir / "scoring.yaml").is_file()
         return {
             "status": "ok",
@@ -287,72 +432,87 @@ def create_app(
         factory: DbFactory,
         active_only: bool = True,
         triage_status: TriageStatus | None = None,
-        limit: int = Query(default=50, ge=1, le=200),
+        queue_state: str | None = None,
+        eligibility: str | None = None,
+        min_score: int | None = Query(default=None, ge=0, le=100),
+        high_fit: bool = False,
+        search: str | None = None,
+        limit: int = Query(default=100, ge=1, le=500),
     ) -> list[dict[str, object]]:
-        rows = list_jobs(
-            factory,
-            active_only=active_only,
-            triage_status=triage_status,
-            limit=limit,
-        )
-        profile_ver = _current_profile_version(active_settings)
+        if queue_state is not None and queue_state not in VALID_QUEUE_STATES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid queue_state: {queue_state!r}",
+            )
+        q = search.strip().lower() if search and search.strip() else None
         with factory() as session:
+            profile_ver = current_profile_version(session, active_settings)
+            stmt = select(Job).order_by(Job.last_seen_at.desc(), Job.id.desc())
+            if active_only and queue_state != "archived":
+                stmt = stmt.where(Job.active.is_(True))
+            if triage_status is not None:
+                stmt = stmt.where(Job.triage_status == triage_status)
+            if queue_state is not None:
+                stmt = stmt.where(Job.queue_state == queue_state)
+            rows = session.scalars(stmt.limit(limit)).all()
             enriched: list[dict[str, object]] = []
             for r in rows:
+                if q and not (
+                    q in r.company.lower()
+                    or q in r.title.lower()
+                    or q in (r.location or "").lower()
+                ):
+                    continue
                 score_info = get_latest_cached_score(session, r.id, profile_ver)
-                verdict_dict = None
-                stale = False
-                if score_info is not None:
-                    verdict, stale = score_info
-                    verdict_dict = {
-                        "eligibility": verdict.eligibility,
-                        "score": verdict.score,
-                        "recommended_resume_id": verdict.recommended_resume_id,
-                        "matched_skills": verdict.matched_skills,
-                        "missing_required_skills": verdict.missing_required_skills,
-                        "unknowns": verdict.unknowns,
-                        "hard_blockers": verdict.hard_blockers,
-                        "rationale": verdict.rationale,
-                        "stale": stale,
-                    }
-                enriched.append(
-                    {
-                        "id": r.id,
-                        "company": r.company,
-                        "title": r.title,
-                        "location": r.location,
-                        "remote_type": r.remote_type,
-                        "triage_status": r.triage_status,
-                        "active": r.active,
-                        "possible_duplicate_of_id": r.possible_duplicate_of_id,
-                        "canonical_url": r.canonical_url,
-                        "latest_score": verdict_dict,
-                    }
-                )
+                verdict = score_info[0] if score_info is not None else None
+                stale = score_info[1] if score_info is not None else False
+                if eligibility and (verdict is None or verdict.eligibility != eligibility):
+                    continue
+                if min_score is not None and (verdict is None or verdict.score < min_score):
+                    continue
+                if high_fit and (verdict is None or not verdict.high_fit):
+                    continue
+                enriched.append(serialize_job_summary(r, verdict, stale))
             return enriched
 
     @app.post("/api/jobs/rank")
-    def api_rank_jobs(factory: DbFactory) -> dict[str, object]:
-        profile_path = active_settings.profile_path
+    @app.post("/api/rank")
+    def api_rank_jobs(
+        factory: DbFactory,
+        payload: RankJobsRequest | None = None,
+    ) -> dict[str, object]:
         scoring_path = active_settings.config_dir / "scoring.yaml"
-        if profile_path is None or not profile_path.is_file():
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Candidate profile.json is not configured in config_dir.",
-            )
-        validation = validate_profile_file(profile_path, resumes_dir=active_settings.resumes_dir)
-        if not validation.valid or validation.profile is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid candidate profile: {'; '.join(validation.errors)}",
-            )
         if not scoring_path.is_file():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="scoring.yaml not found in config_dir.",
             )
         scoring_cfg = load_scoring_config(scoring_path)
-        ranked = rank_active_jobs(factory, validation.profile, scoring_cfg)
+
+        with factory() as session:
+            profile = resolve_active_profile(session, active_settings)
+        if profile is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Candidate profile.json is not configured and no verified snapshot exists."
+                ),
+            )
+
+        provider = llm_provider_override
+        if payload and payload.use_llm and provider is None:
+            try:
+                provider = build_llm_provider(active_settings, classification="PUBLIC")
+            except ProviderUnavailableError:
+                provider = None
+
+        ranked = rank_active_jobs(
+            factory,
+            profile,
+            scoring_cfg,
+            use_cache=(True if payload is None else payload.use_cache),
+            provider=provider,
+        )
         return {
             "ranked_count": len(ranked),
             "cache_hits": sum(1 for item in ranked if item.cache_hit),
@@ -363,41 +523,431 @@ def create_app(
         job_id: int,
         factory: DbFactory,
     ) -> dict[str, object]:
-        profile_ver = _current_profile_version(active_settings)
         with factory() as session:
+            profile_ver = current_profile_version(session, active_settings)
             job = session.get(Job, job_id)
             if job is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
             score_info = get_latest_cached_score(session, job.id, profile_ver)
+            verdict = score_info[0] if score_info is not None else None
+            stale = score_info[1] if score_info is not None else False
+            base = serialize_job_summary(job, verdict, stale)
+            base["requisition_id"] = job.requisition_id
+            base["jd_text"] = job.jd_text
+            base["sources"] = [
+                {
+                    "id": src.id,
+                    "provider": src.provider,
+                    "board_id": src.board_id,
+                    "external_id": src.external_id,
+                    "source_url": src.source_url,
+                    "active": src.active,
+                }
+                for src in job.sources
+            ]
+            return base
+
+    @app.patch("/api/jobs/{job_id}")
+    def api_patch_job(
+        job_id: int,
+        payload: PatchJobRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            with factory.begin() as session:
+                job = session.get(Job, job_id)
+                if job is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND, detail="Job not found"
+                    )
+                if (
+                    payload.title is not None
+                    or payload.company is not None
+                    or payload.location is not None
+                    or payload.jd_text is not None
+                    or payload.queue_state is not None
+                ):
+                    job = update_job_metadata(
+                        session,
+                        job_id,
+                        title=payload.title,
+                        company=payload.company,
+                        location=payload.location,
+                        jd_text=payload.jd_text,
+                        queue_state=payload.queue_state,
+                    )
+                if payload.direct_job_url is not None and payload.direct_job_url.strip():
+                    job = attach_job_link(
+                        session,
+                        job_id,
+                        payload.direct_job_url,
+                        mark_verified=payload.mark_verified,
+                        allow_loopback_for_tests=allow_loopback_discovery_for_tests,
+                    )
+                score_info = get_latest_cached_score(
+                    session, job.id, current_profile_version(session, active_settings)
+                )
+                return serialize_job_summary(
+                    job,
+                    score_info[0] if score_info else None,
+                    score_info[1] if score_info else False,
+                )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except (PolicyViolationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+
+    @app.post("/api/jobs/{keep_id}/merge/{dup_id}")
+    def api_merge_jobs(keep_id: int, dup_id: int, factory: DbFactory) -> dict[str, object]:
+        try:
+            with factory.begin() as session:
+                keep = merge_duplicate_jobs(session, keep_job_id=keep_id, duplicate_job_id=dup_id)
+                return {"keep_job_id": keep.id, "archived_duplicate_id": dup_id}
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/jobs/{job_id}/split-duplicate")
+    def api_split_duplicate(job_id: int, factory: DbFactory) -> dict[str, object]:
+        try:
+            with factory.begin() as session:
+                job = split_possible_duplicate(session, job_id)
+                return {"job_id": job.id, "possible_duplicate_of_id": job.possible_duplicate_of_id}
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @app.get("/api/sources")
+    def api_get_sources(factory: DbFactory) -> dict[str, object]:
+        cfg, configured = load_sources_config_or_template(active_settings)
+        with factory() as session:
+            runs = session.scalars(
+                select(DiscoveryRun).order_by(DiscoveryRun.id.desc()).limit(100)
+            ).all()
+        latest_by_src: dict[str, dict[str, object]] = {}
+        for r in runs:
+            if r.source_id not in latest_by_src:
+                latest_by_src[r.source_id] = {
+                    "id": r.id,
+                    "status": r.status,
+                    "jobs_inserted": r.jobs_inserted,
+                    "stop_reason": r.stop_reason,
+                    "ended_at": r.ended_at.isoformat() if r.ended_at else None,
+                }
+        return {
+            "configured": configured,
+            "sources": [s.model_dump(mode="json") for s in cfg.sources],
+            "limits": cfg.limits.model_dump(mode="json"),
+            "latest_runs": latest_by_src,
+        }
+
+    @app.post("/api/sources")
+    def api_save_source(payload: SourceConfig) -> dict[str, object]:
+        try:
+            cfg = upsert_source_config(active_settings, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return {
+            "configured": True,
+            "sources": [s.model_dump(mode="json") for s in cfg.sources],
+            "limits": cfg.limits.model_dump(mode="json"),
+        }
+
+    @app.patch("/api/sources/{source_id}")
+    def api_patch_source(source_id: str, payload: SourcePatchRequest) -> dict[str, object]:
+        updates = payload.model_dump(exclude_none=True)
+        try:
+            updated = patch_source_config(active_settings, source_id, updates)
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return updated.model_dump(mode="json")
+
+    @app.put("/api/sources/limits")
+    def api_update_source_limits(payload: DiscoveryLimitsConfig) -> dict[str, object]:
+        cfg, _ = load_sources_config_or_template(active_settings)
+        saved = save_sources_config(active_settings, cfg.model_copy(update={"limits": payload}))
+        return {"limits": saved.limits.model_dump(mode="json")}
+
+    @app.get("/api/profile/evidence")
+    def api_profile_overview(
+        factory: DbFactory,
+        status_filter: str | None = Query(default=None, alias="status"),
+    ) -> dict[str, object]:
+        with factory() as session:
+            overview = build_profile_overview(session)
+        if status_filter:
+            overview["evidence"] = [
+                item
+                for item in overview["evidence"]  # type: ignore[attr-defined]
+                if item["verification_status"] == status_filter
+            ]
+        return overview
+
+    @app.post("/api/profile/import", status_code=status.HTTP_201_CREATED)
+    def api_profile_import(
+        payload: ProfileImportRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            local_file: Path | None = None
+            target_url: str | None = payload.url.strip() if payload.url else None
+            if payload.file_name and payload.file_base64:
+                local_file = sanitize_uploaded_file(
+                    active_settings,
+                    source_type=payload.source_type,
+                    file_name=payload.file_name,
+                    file_base64=payload.file_base64,
+                )
+            elif payload.content is not None and payload.content.strip():
+                local_file = save_pasted_profile_material(
+                    active_settings,
+                    source_type=payload.source_type,
+                    label=payload.label,
+                    content=payload.content,
+                )
+            elif not target_url:
+                raise ValueError(
+                    "Provide an uploaded file, pasted content, or HTTPS portfolio/GitHub URL."
+                )
+
+            resolved_label = (
+                (payload.label or "").strip()
+                or (Path(payload.file_name).stem if payload.file_name else "")
+                or payload.source_type
+            )
+            report = import_profile_source(
+                factory,
+                source_type=payload.source_type,
+                label=resolved_label,
+                local_path=local_file,
+                url=target_url,
+                client=http_client_override,
+            )
             return {
-                "id": job.id,
-                "company": job.company,
-                "title": job.title,
-                "location": job.location,
-                "canonical_url": job.canonical_url,
-                "requisition_id": job.requisition_id,
-                "jd_text": job.jd_text,
-                "remote_type": job.remote_type,
-                "triage_status": job.triage_status,
-                "active": job.active,
-                "possible_duplicate_of_id": job.possible_duplicate_of_id,
-                "sources": [
-                    {
-                        "id": src.id,
-                        "provider": src.provider,
-                        "board_id": src.board_id,
-                        "external_id": src.external_id,
-                        "source_url": src.source_url,
-                        "active": src.active,
-                    }
-                    for src in job.sources
-                ],
-                "latest_score": (
-                    {**score_info[0].model_dump(), "stale": score_info[1]}
-                    if score_info is not None
-                    else None
-                ),
+                "source_id": report.source_id,
+                "source_type": report.source_type,
+                "label": report.label,
+                "version": report.version,
+                "import_status": report.import_status,
+                "reused_unchanged": report.reused_unchanged,
+                "proposed_count": report.proposed_count,
+                "conflicting_count": report.conflicting_count,
+                "warning": report.warning,
             }
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+
+    @app.post("/api/profile/review")
+    def api_profile_review(
+        payload: ProfileReviewRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            return review_evidence(
+                factory,
+                approve_ids=payload.approve_ids,
+                reject_ids=payload.reject_ids,
+                resolve_conflict_keep_id=payload.resolve_conflict_keep_id,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/profile/snapshot")
+    def api_profile_snapshot(
+        factory: DbFactory,
+        payload: ProfileSnapshotRequest | None = None,
+    ) -> dict[str, object]:
+        prefs = payload.model_dump(mode="json") if payload is not None else None
+        snap = build_verified_profile_snapshot(factory, preferences=prefs)
+        return {
+            "version_number": snap.version_number,
+            "master_verified_skills": snap.master_verified_skills,
+            "projects": snap.projects,
+            "coursework": snap.coursework,
+            "resume_coverage": snap.resume_coverage,
+            "missing_from_resumes": snap.missing_from_resumes,
+        }
+
+    @app.delete("/api/profile/sources/{source_id}")
+    def api_delete_profile_source(source_id: int, factory: DbFactory) -> dict[str, int]:
+        try:
+            return delete_profile_source(factory, source_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    @app.post("/api/discovery/runs")
+    def api_start_discovery(
+        request: Request,
+        factory: DbFactory,
+        payload: StartDiscoveryRequest | None = None,
+    ) -> dict[str, object]:
+        worker: DiscoveryWorkerManager = request.app.state.worker
+        try:
+            return worker.start(
+                settings=active_settings,
+                session_factory=factory,
+                source_id=payload.source_id if payload else None,
+                provider_override=llm_provider_override,
+                allow_loopback_for_tests=allow_loopback_discovery_for_tests,
+                source_runner=discovery_runner,
+                sync_for_test=sync_discovery_for_test,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.get("/api/discovery/runs")
+    def api_list_discovery_runs(request: Request, factory: DbFactory) -> dict[str, object]:
+        worker: DiscoveryWorkerManager = request.app.state.worker
+        with factory() as session:
+            return worker.status(session)
+
+    @app.get("/api/discovery/runs/{run_id}")
+    def api_get_discovery_run(run_id: int, factory: DbFactory) -> dict[str, object]:
+        with factory() as session:
+            r = session.get(DiscoveryRun, run_id)
+            if r is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Discovery run not found"
+                )
+            return {
+                "id": r.id,
+                "source_id": r.source_id,
+                "status": r.status,
+                "actions_used": r.actions_used,
+                "pages_visited": r.pages_visited,
+                "detail_reads": r.detail_reads,
+                "llm_calls_used": r.llm_calls_used,
+                "jobs_inserted": r.jobs_inserted,
+                "stop_reason": r.stop_reason,
+                "started_at": r.started_at.isoformat() if r.started_at else None,
+                "ended_at": r.ended_at.isoformat() if r.ended_at else None,
+            }
+
+    @app.post("/api/discovery/runs/{run_id}/cancel")
+    @app.post("/api/discovery/cancel")
+    def api_cancel_discovery(request: Request, run_id: int | None = None) -> dict[str, object]:
+        _ = run_id
+        worker: DiscoveryWorkerManager = request.app.state.worker
+        return worker.cancel(active_settings)
+
+    @app.post("/api/intake/urls", status_code=status.HTTP_201_CREATED)
+    def api_intake_urls(payload: IntakeUrlsRequest, factory: DbFactory) -> dict[str, object]:
+        with factory.begin() as session:
+            bulk = intake_bulk_urls(
+                session,
+                payload.urls_text,
+                allow_loopback_for_tests=allow_loopback_discovery_for_tests,
+                client=http_client_override,
+            )
+            return {
+                "submitted_count": bulk.submitted_count,
+                "jobs_created_or_updated": bulk.jobs_created_or_updated,
+                "saved_source_reviews": bulk.saved_source_reviews,
+                "restricted_count": bulk.restricted_count,
+                "items": [
+                    {
+                        "intake_id": it.intake_id,
+                        "status": it.status,
+                        "detected_category": it.detected_category,
+                        "job_id": it.job_id,
+                        "queue_state": it.queue_state,
+                        "source_url": it.source_url,
+                        "note": it.note,
+                    }
+                    for it in bulk.items
+                ],
+            }
+
+    @app.post("/api/intake/post", status_code=status.HTTP_201_CREATED)
+    def api_intake_hiring_post(
+        payload: IntakeHiringPostRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            with factory.begin() as session:
+                res = intake_hiring_post(
+                    session,
+                    text=payload.text,
+                    post_url=payload.post_url,
+                    company=payload.company,
+                    title=payload.title,
+                    location=payload.location,
+                    provider=llm_provider_override,
+                    allow_loopback_for_tests=allow_loopback_discovery_for_tests,
+                )
+                return {
+                    "intake_id": res.intake_id,
+                    "status": res.status,
+                    "detected_category": res.detected_category,
+                    "job_id": res.job_id,
+                    "queue_state": res.queue_state,
+                    "source_url": res.source_url,
+                    "note": res.note,
+                }
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/intake/paste", status_code=status.HTTP_201_CREATED)
+    def api_intake_paste(payload: IntakePasteRequest, factory: DbFactory) -> dict[str, object]:
+        try:
+            with factory.begin() as session:
+                res = intake_pasted_jd(
+                    session,
+                    company=payload.company,
+                    title=payload.title,
+                    jd_text=payload.jd_text,
+                    direct_job_url=payload.direct_job_url,
+                    location=payload.location,
+                    allow_loopback_for_tests=allow_loopback_discovery_for_tests,
+                )
+                return {
+                    "intake_id": res.intake_id,
+                    "status": res.status,
+                    "job_id": res.job_id,
+                    "queue_state": res.queue_state,
+                    "note": res.note,
+                }
+        except (PolicyViolationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+
+    @app.get("/api/export")
+    def api_export(
+        factory: DbFactory,
+        fmt: Literal["csv", "json"] = Query(default="csv", alias="format"),
+        queue_state: str | None = None,
+        eligibility: str | None = None,
+        high_fit: bool = False,
+    ) -> Response:
+        with factory() as session:
+            body = build_pii_free_export(
+                session,
+                active_settings,
+                fmt=fmt,
+                queue_state=queue_state,
+                eligibility=eligibility,
+                high_fit=high_fit,
+            )
+        media = "application/json" if fmt == "json" else "text/csv; charset=utf-8"
+        filename = f"jobs_export.{fmt}"
+        return Response(
+            content=body,
+            media_type=media,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.post("/api/jobs/import", status_code=status.HTTP_201_CREATED)
     def api_import_job(

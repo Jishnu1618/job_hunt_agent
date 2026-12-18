@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **M5 — Local dashboard** (M0, M1, M2, M3 & M4 Complete)
-Status: M4 gate passed (`111 passed` across unit + integration + M1–M4 fixture tests); ready to start M5.
+Current milestone: **M6 — Reliability, pilot and packaging** (M0, M1, M2, M3, M4 & M5 Complete)
+Status: M5 gate passed (`112 passed`, React ESLint + Vite production build clean); ready for M6.
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -27,8 +27,11 @@ Status: M4 gate passed (`111 passed` across unit + integration + M1–M4 fixture
   - [x] M4.1: Structured JD extractor & `(jd_hash, extractor_version)` cache in `jd_extractions` supporting `OR` skill alternatives, graduation years, vague vs numeric experience, responsibilities & completeness (`app/jd_intelligence.py`), reused across profile/resume updates
   - [x] M4.2: Verified M1 snapshot loader (`load_candidate_profile_from_snapshot` including coursework & projects without inventing employment experience), contextual evidence pairing & synonym labeling, range bounds `[fit_lower, fit_upper]`, `evidence_coverage`, `not_applicable` weight renormalization, queue-safe ordering, and independent `60/30/10` per-resume recommendation with runner-up & master-gap disclosure (`app/ranking.py`, `app/tracking.py`, `app/profile/review.py`, `app/profile/validator.py`)
   - [x] M4.3: Traceable CLI filtering & export (`rank --eligibility|--queue|--min-score|--high-fit|--explain|--export json|csv` in `app/cli.py`) and M4 gate verification suite (`tests/unit/test_m4_ranking_and_jd.py`)
-- [ ] **M5 — Local dashboard**
-- [ ] **M6 — Reliability, testing and optimization**
+- [x] **M5 — Local dashboard**
+  - [x] M5.1: Loopback FastAPI endpoints & in-process discovery worker (`app/api.py`, `app/dashboard_service.py`) for source YAML editing (`GET/POST /api/sources`, `PATCH /api/sources/{id}`), base64/URL/text profile import & review/snapshot/delete, single-run discovery start/cancel/polling, bulk URL & hiring-post intake, missing-link attachment (`PATCH /api/jobs/{id}`), merge/split duplicates, and PII-free CSV/JSON export (`GET /api/export`)
+  - [x] M5.2: Minimal React + TypeScript dashboard (`frontend/src/App.tsx`, `JobsView.tsx`, `ReviewQueueView.tsx`, `DiscoverView.tsx`, `SourcesView.tsx`, `ProfileView.tsx`, `api.ts`, `types.ts`) verified via `eslint .` and `tsc -b && vite build`
+  - [x] M5.3: M5 gate end-to-end API integration test (`tests/integration/test_m5_dashboard_api.py`)
+- [ ] **M6 — Reliability, pilot and packaging**
 
 ## Existing Reusable Modules vs. Conflicts Resolved
 - Preserved working foundation/discovery/ranking/API/UI modules from earlier iterations (`app/db.py`, `app/backup.py`, `app/discovery/*`, `app/ranking.py`, `app/tracking.py`, `app/api.py`, `frontend/`).
@@ -46,14 +49,16 @@ Status: M4 gate passed (`111 passed` across unit + integration + M1–M4 fixture
 - Implemented 4-tier hybrid LLM routing (`app/llm/providers.py`, `app/settings.py`, `app/llm/contracts.py`): `PRIVATE` tasks route strictly to local Ollama (`qwen3.5:4b`), `SANITIZED` browser/planning routes to `public_llm_provider` (`GroqProvider` `qwen/qwen3.8-27b`), and `PUBLIC` bulk tasks route to `bulk_public_llm_provider` (`GeminiProvider` `gemini-3.5-flash-lite` via `x-goog-api-key`). User-provided Groq and Gemini keys were migrated to Windows Credential Manager (`keyring`), verified live, and the plaintext `keys` file was removed and added to `.gitignore`.
 - M3 `run_multi_source_discovery` processes pending manual intake first, schedules approved sources by `(priority, last_run_at)` rotation, redistributes unused `60/30/10` category shares cleanly, isolates source failures (preserving prior jobs and logging failed `DiscoveryRun` rows), and keeps distinct requisitions separate while preferring the richer JD across cross-source merges.
 - M4 separates JD extraction (`app/jd_intelligence.py`, cached once per `(jd_hash, prompt_version:model_id)` on `jd_extractions`) from deterministic ranking (`app/ranking.py`) so changing resumes, preferences, or verified claims reuses cached extractions without re-calling LLMs. Unknown JD factors stay provisional (`[0, weight]`) instead of becoming false blockers, explicit `not_applicable` factors on complete JDs renormalize remaining weights cleanly, and resume scoring compares only each resume's own verified `skill_tags` and `evidence_ids`.
+- M5 profile uploads avoid `python-multipart` and reject arbitrary filesystem path strings (`extra="forbid"`), decoding owner-selected base64 uploads (<=10 MB, `.pdf/.docx/.txt/.md/.csv`) strictly into managed workspace runtime directories behind Host/Origin/SameSite-cookie/CSRF checks. Exports explicitly exclude candidate PII and local paths.
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
 - Live connectivity check (`keyring` -> `GroqProvider` `qwen/qwen3.8-27b` & `GeminiProvider` `gemini-3.5-flash-lite`) — both returned valid structured JSON `{"ok": true}` on synthetic non-PII ping prompts.
 - Live local Ollama check (`OllamaProvider` `qwen3.5:4b` on `http://127.0.0.1:11434`) — `qwen3.5:4b` (`3.3 GB`) pulled and verified live (`{"ok": true, "skills": ["Python"]}`, `48.93s` CPU cold start, `44` prompt / `280` completion tokens).
-- `uv run pytest -q` — passed (`111 passed`, including 5 M4 JD-intelligence/interval-scoring/resume-gap/CLI-export tests in `tests/unit/test_m4_ranking_and_jd.py`, M0–M3 unit/Playwright/integration tests, and backward-compatible Phase 1C/2 tests).
+- `uv run pytest -q` — passed (`112 passed`, including `tests/integration/test_m5_dashboard_api.py` covering source YAML setup, base64 upload/review/snapshot, missing-link hiring post, fake runner start/cancel, ranking, attach-link, and PII-free CSV/JSON export).
 - `uv run ruff check .` — passed (`All checks passed!`).
-- `uv run ruff format --check .` — passed (`83 files already formatted`).
+- `uv run ruff format --check .` — passed (`85 files already formatted`).
+- Frontend `npm run lint` & `npm run build` (`tsc -b && vite build`) — passed (`38 modules transformed`, built `dist/index.html` cleanly in `1.16s`).
 
 ## Known Issues & External Blockers
 - Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for live runs.
@@ -61,4 +66,4 @@ Status: M4 gate passed (`111 passed` across unit + integration + M1–M4 fixture
 - Live GitHub public API and public portfolio URL fetching were verified with mocked `httpx.MockTransport` in default tests; live network runs depend on owner URLs.
 
 ## Exact Next Implementation Task
-- **M5, Task 1:** Inspect existing `app/api.py` and `frontend/` components against `JOB_DISCOVERY_RANKING_SPEC.md` §10.2 & M5 Gate, implement/update loopback FastAPI endpoints (`127.0.0.1`, Host/Origin/CSRF checks) for profile import/review/snapshot, source config, discovery run start/cancel/status, manual intake, ranked jobs + explainability + missing-link attachment + JSON/CSV export, and update the React/Vite dashboard with integration & build verification.
+- **M6, Task 1:** Harden quota/daily cloud request budget tracking & bounded retry/backoff across providers (`app/llm/providers.py`), verify resumable/deferred backlog processing + backup/restore roundtrip + log redaction audit, add optional Windows setup/run helper scripts (`scripts/`) and synthetic precision/recall evaluation harness (`tests/unit/test_m6_reliability_and_eval.py`).

@@ -1,5 +1,13 @@
 export type TriageStatus = "NEW" | "SHORTLISTED" | "SKIPPED" | "ARCHIVED";
 
+export type QueueState =
+  | "ready"
+  | "needs_link"
+  | "needs_review"
+  | "unscreened"
+  | "not_relevant"
+  | "archived";
+
 export type TaskStatus = "OPEN" | "DONE" | "DISMISSED";
 
 export type RecruitmentStatus =
@@ -22,20 +30,53 @@ export interface HealthResponse {
     api_port: number;
     enable_public_llm: boolean;
     public_llm_provider: string;
+    bulk_public_llm_provider?: string;
+    enable_sanitized_cloud_planning?: boolean;
     enable_local_llm: boolean;
     enable_gmail_sync: boolean;
     enable_form_assistant: boolean;
   };
 }
 
+export interface EvidencePair {
+  requirement_id: string;
+  requirement: string;
+  match_state: "matched" | "partial" | "missing" | "unknown" | "not_applicable";
+  candidate_evidence_ids: string[];
+  note: string;
+}
+
+export interface ResumeScoreDetail {
+  resume_id: string;
+  score: number;
+  lower_score: number;
+  upper_score: number;
+  coverage: number;
+  matched_skills: string[];
+  missing_from_resume: string[];
+}
+
 export interface JobScoreSummary {
   eligibility: "eligible" | "needs_review" | "ineligible";
   score: number;
+  fit_lower: number;
+  fit_upper: number;
+  evidence_coverage: number;
+  score_status: "complete" | "provisional";
+  high_fit: boolean;
   recommended_resume_id: string | null;
+  runner_up_resume_id: string | null;
+  resume_scores: Record<string, number>;
+  resume_details?: ResumeScoreDetail[];
+  missing_from_recommended_resume?: string[];
   matched_skills: string[];
   missing_required_skills: string[];
+  missing_preferred_skills?: string[];
   unknowns: string[];
   hard_blockers: string[];
+  evidence_pairs?: EvidencePair[];
+  synonym_matches?: string[];
+  extraction_source?: string;
   rationale: string;
   stale: boolean;
 }
@@ -47,9 +88,17 @@ export interface JobListItem {
   location: string | null;
   remote_type: string;
   triage_status: TriageStatus;
+  queue_state: QueueState;
+  direct_job_url: string | null;
+  post_url: string | null;
+  link_verification_state: string;
+  missing_fields: string[];
+  source_kind: string;
   active: boolean;
   possible_duplicate_of_id: number | null;
   canonical_url: string | null;
+  posted_at: string | null;
+  last_seen_at: string | null;
   latest_score: JobScoreSummary | null;
 }
 
@@ -73,6 +122,141 @@ export interface ResumeOption {
   label: string;
   version: string;
   active: boolean;
+}
+
+export type SourceKind = "aggregator" | "company_portal" | "hiring_post" | "ats_feed";
+export type SourceAccessMode = "browser" | "manual_import" | "api";
+export type SourceAccessStatus = "pending_review" | "approved" | "restricted";
+
+export interface SourceConfigItem {
+  id: string;
+  name: string;
+  kind: SourceKind;
+  priority: number;
+  start_url: string | null;
+  allowed_hosts: string[];
+  access_mode: SourceAccessMode;
+  access_status: SourceAccessStatus;
+  enabled: boolean;
+}
+
+export interface DiscoveryLimits {
+  total_run_seconds: number;
+  per_source_seconds: number;
+  per_source_actions: number;
+  per_source_pages: number;
+  per_source_detail_reads: number;
+  per_source_llm_calls: number;
+  total_llm_calls: number;
+  max_retries: number;
+  max_parallel_sources: number;
+}
+
+export interface SourcesResponse {
+  configured: boolean;
+  sources: SourceConfigItem[];
+  limits: DiscoveryLimits;
+  latest_runs: Record<
+    string,
+    {
+      id: number;
+      status: string;
+      jobs_inserted: number;
+      stop_reason: string | null;
+      ended_at: string | null;
+    }
+  >;
+}
+
+export interface DiscoveryRunItem {
+  id: number;
+  source_id: string;
+  status: string;
+  actions_used: number;
+  pages_visited: number;
+  detail_reads: number;
+  llm_calls_used: number;
+  jobs_inserted: number;
+  stop_reason: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+}
+
+export interface DiscoveryStatusResponse {
+  worker: {
+    active: boolean;
+    mode: string | null;
+    target_source_id: string | null;
+    cancel_requested: boolean;
+    last_error: string | null;
+    last_summary: Record<string, unknown> | null;
+  };
+  runs: DiscoveryRunItem[];
+  intake_counts: Record<string, number>;
+  intake_reviews: Array<{
+    id: number;
+    input_kind: string;
+    detected_category: string;
+    status: string;
+    source_url: string | null;
+    note: string;
+    created_at: string;
+  }>;
+}
+
+export type ProfileSourceType =
+  | "resume"
+  | "portfolio"
+  | "transcript"
+  | "github"
+  | "project"
+  | "coursework";
+
+export interface ProfileOverviewResponse {
+  sources: Array<{
+    id: number;
+    source_type: ProfileSourceType | string;
+    label: string;
+    version: number;
+    import_status: string;
+    created_at: string;
+  }>;
+  evidence: Array<{
+    id: number;
+    source_id: number;
+    source_type: string;
+    source_label: string;
+    fact_type: string;
+    fact_value: string;
+    context: string;
+    locator: string;
+    excerpt: string;
+    verification_status: "proposed" | "verified" | "conflicting" | "rejected" | "stale" | string;
+  }>;
+  resumes: Array<{
+    id: number;
+    label: string;
+    version: string;
+    active: boolean;
+    skill_tags: string[];
+    evidence_ids: string[];
+  }>;
+  latest_snapshot: {
+    version_number: number;
+    created_at: string;
+    snapshot: {
+      skills?: Array<{ name: string; contexts: string[]; status: string }>;
+      projects?: string[];
+      coursework?: string[];
+      resume_coverage?: Record<string, string[]>;
+    };
+    preferences: {
+      role_families?: string[];
+      locations?: string[];
+      max_required_experience_years?: number;
+      avoid_roles?: string[];
+    };
+  } | null;
 }
 
 export interface ApplicationEventItem {

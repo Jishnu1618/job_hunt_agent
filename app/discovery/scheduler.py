@@ -350,7 +350,7 @@ def run_multi_source_discovery(
                 )
             continue
 
-        if provider is None:
+        if provider is None and source_runner is None:
             with session_factory.begin() as session:
                 run_row = DiscoveryRun(
                     source_id=source.id,

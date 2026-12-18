@@ -1,10 +1,16 @@
 import type {
   ApplicationItem,
+  DiscoveryStatusResponse,
   HealthResponse,
   InboxReviewItem,
   JobDetail,
   JobListItem,
+  ProfileOverviewResponse,
+  ProfileSourceType,
+  QueueState,
   ResumeOption,
+  SourceConfigItem,
+  SourcesResponse,
   TaskItem,
   TaskStatus,
   TriageStatus,
@@ -75,19 +81,33 @@ async function apiRequest<T>(
 export const api = {
   getHealth: () => apiRequest<HealthResponse>("/api/health"),
 
-  listJobs: (params?: { activeOnly?: boolean; triageStatus?: TriageStatus | ""; limit?: number }) => {
+  listJobs: (params?: {
+    activeOnly?: boolean;
+    triageStatus?: TriageStatus | "";
+    queueState?: QueueState | "";
+    eligibility?: string;
+    highFit?: boolean;
+    search?: string;
+    limit?: number;
+  }) => {
     const search = new URLSearchParams();
     search.set("active_only", String(params?.activeOnly ?? true));
-    if (params?.triageStatus) {
-      search.set("triage_status", params.triageStatus);
-    }
-    search.set("limit", String(params?.limit ?? 100));
+    if (params?.triageStatus) search.set("triage_status", params.triageStatus);
+    if (params?.queueState) search.set("queue_state", params.queueState);
+    if (params?.eligibility) search.set("eligibility", params.eligibility);
+    if (params?.highFit) search.set("high_fit", "true");
+    if (params?.search) search.set("search", params.search);
+    search.set("limit", String(params?.limit ?? 200));
     return apiRequest<JobListItem[]>(`/api/jobs?${search.toString()}`);
   },
 
   getJob: (jobId: number) => apiRequest<JobDetail>(`/api/jobs/${jobId}`),
 
-  rankJobs: () => apiRequest<{ ranked_count: number; cache_hits: number }>("/api/jobs/rank", { method: "POST" }),
+  rankJobs: (useLlm = false) =>
+    apiRequest<{ ranked_count: number; cache_hits: number }>("/api/jobs/rank", {
+      method: "POST",
+      body: JSON.stringify({ use_llm: useLlm, use_cache: true }),
+    }),
 
   importJob: (payload: {
     company: string;
@@ -101,11 +121,169 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) },
     ),
 
+  patchJob: (
+    jobId: number,
+    payload: {
+      direct_job_url?: string;
+      mark_verified?: boolean;
+      title?: string;
+      company?: string;
+      location?: string;
+      jd_text?: string;
+      queue_state?: QueueState;
+    },
+  ) =>
+    apiRequest<JobListItem>(`/api/jobs/${jobId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  mergeJobs: (keepId: number, dupId: number) =>
+    apiRequest<{ keep_job_id: number; archived_duplicate_id: number }>(
+      `/api/jobs/${keepId}/merge/${dupId}`,
+      { method: "POST" },
+    ),
+
+  splitDuplicate: (jobId: number) =>
+    apiRequest<{ job_id: number; possible_duplicate_of_id: number | null }>(
+      `/api/jobs/${jobId}/split-duplicate`,
+      { method: "POST" },
+    ),
+
   updateJobTriage: (jobId: number, triage_status: TriageStatus) =>
     apiRequest<{ id: number; triage_status: TriageStatus }>(`/api/jobs/${jobId}/triage`, {
       method: "PATCH",
       body: JSON.stringify({ triage_status }),
     }),
+
+  listSources: () => apiRequest<SourcesResponse>("/api/sources"),
+
+  saveSource: (source: SourceConfigItem) =>
+    apiRequest<SourcesResponse>("/api/sources", {
+      method: "POST",
+      body: JSON.stringify(source),
+    }),
+
+  patchSource: (
+    sourceId: string,
+    patch: Partial<Pick<SourceConfigItem, "enabled" | "access_status" | "priority" | "start_url">>,
+  ) =>
+    apiRequest<SourceConfigItem>(`/api/sources/${encodeURIComponent(sourceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  getProfileOverview: (statusFilter = "") => {
+    const q = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : "";
+    return apiRequest<ProfileOverviewResponse>(`/api/profile/evidence${q}`);
+  },
+
+  importProfile: (payload: {
+    source_type: ProfileSourceType;
+    label?: string;
+    url?: string;
+    content?: string;
+    file_name?: string;
+    file_base64?: string;
+  }) =>
+    apiRequest<{
+      source_id: number;
+      import_status: string;
+      proposed_count: number;
+      conflicting_count: number;
+      warning: string | null;
+    }>("/api/profile/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  reviewProfileEvidence: (payload: {
+    approve_ids?: number[];
+    reject_ids?: number[];
+    resolve_conflict_keep_id?: number | null;
+  }) =>
+    apiRequest<{ approved: number; rejected: number }>("/api/profile/review", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  buildProfileSnapshot: (preferences?: {
+    role_families?: string[];
+    locations?: string[];
+    max_required_experience_years?: number;
+    avoid_roles?: string[];
+  }) =>
+    apiRequest<{ version_number: number; master_verified_skills: string[] }>(
+      "/api/profile/snapshot",
+      {
+        method: "POST",
+        body: JSON.stringify(preferences ?? {}),
+      },
+    ),
+
+  deleteProfileSource: (sourceId: number) =>
+    apiRequest<{ source_id: number; stale_claims: number; invalidated_scores: number }>(
+      `/api/profile/sources/${sourceId}`,
+      { method: "DELETE" },
+    ),
+
+  getDiscoveryStatus: () => apiRequest<DiscoveryStatusResponse>("/api/discovery/runs"),
+
+  startDiscoveryRun: (sourceId?: string) =>
+    apiRequest<{ active: boolean; mode: string | null }>("/api/discovery/runs", {
+      method: "POST",
+      body: JSON.stringify({ source_id: sourceId ?? null }),
+    }),
+
+  cancelDiscovery: () =>
+    apiRequest<{ active: boolean; cancel_requested: boolean }>("/api/discovery/cancel", {
+      method: "POST",
+    }),
+
+  intakeUrls: (urlsText: string) =>
+    apiRequest<{
+      submitted_count: number;
+      jobs_created_or_updated: number;
+      saved_source_reviews: number;
+      restricted_count: number;
+    }>("/api/intake/urls", {
+      method: "POST",
+      body: JSON.stringify({ urls_text: urlsText }),
+    }),
+
+  intakeHiringPost: (payload: {
+    text: string;
+    post_url?: string;
+    company?: string;
+    title?: string;
+    location?: string;
+  }) =>
+    apiRequest<{ intake_id: number; job_id: number | null; queue_state: string | null }>(
+      "/api/intake/post",
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+
+  intakePastedJd: (payload: {
+    company: string;
+    title: string;
+    jd_text: string;
+    direct_job_url?: string;
+    location?: string;
+  }) =>
+    apiRequest<{ intake_id: number; job_id: number | null; queue_state: string | null }>(
+      "/api/intake/paste",
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+
+  exportJobs: async (fmt: "csv" | "json", params?: { queueState?: string; highFit?: boolean }) => {
+    await ensureSession();
+    const qs = new URLSearchParams({ format: fmt });
+    if (params?.queueState) qs.set("queue_state", params.queueState);
+    if (params?.highFit) qs.set("high_fit", "true");
+    const resp = await fetch(`/api/export?${qs.toString()}`, { credentials: "same-origin" });
+    if (!resp.ok) throw new Error(`Export failed (${resp.status})`);
+    return resp.text();
+  },
 
   listResumes: () => apiRequest<ResumeOption[]>("/api/resumes"),
 
@@ -134,7 +312,7 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) },
     ),
 
-  listInboxReview: (reviewState: string | null = "PENDING") => {
+  listInboxReview: (reviewState = "PENDING") => {
     const query = reviewState ? `?review_state=${encodeURIComponent(reviewState)}` : "";
     return apiRequest<InboxReviewItem[]>(`/api/inbox/review${query}`);
   },
@@ -158,8 +336,7 @@ export const api = {
       warnings: string[];
     }>(`/api/inbox/review/${emailId}`, { method: "PATCH", body: JSON.stringify(payload) }),
 
-  listTasks: (openOnly = true) =>
-    apiRequest<TaskItem[]>(`/api/tasks?open_only=${String(openOnly)}`),
+  listTasks: (openOnly = true) => apiRequest<TaskItem[]>(`/api/tasks?open_only=${openOnly}`),
 
   updateTaskStatus: (taskId: number, status: TaskStatus) =>
     apiRequest<{ id: number; status: TaskStatus }>(`/api/tasks/${taskId}`, {

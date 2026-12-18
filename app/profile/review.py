@@ -544,7 +544,10 @@ def load_candidate_profile_from_snapshot(session: Session) -> CandidateProfile |
             local_path=res.local_path,
             sha256=res.sha256 if len(res.sha256) == 64 else None,
             skill_tags=json.loads(res.skill_tags_json or "[]"),
-            evidence_ids=json.loads(res.evidence_ids_json or "[]"),
+            evidence_ids=[
+                f"e{eid}" if isinstance(eid, int) else str(eid)
+                for eid in json.loads(res.evidence_ids_json or "[]")
+            ],
             active=res.active,
         )
         for res in resumes_rows

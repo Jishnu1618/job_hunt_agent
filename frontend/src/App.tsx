@@ -1,25 +1,40 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { ApplicationsView } from "./components/ApplicationsView";
+import { DiscoverView } from "./components/DiscoverView";
 import { InboxReviewView } from "./components/InboxReviewView";
 import { JobsView } from "./components/JobsView";
+import { ProfileView } from "./components/ProfileView";
+import { ReviewQueueView } from "./components/ReviewQueueView";
+import { SourcesView } from "./components/SourcesView";
 import { TodayView } from "./components/TodayView";
 import type {
   ApplicationItem,
+  DiscoveryStatusResponse,
   HealthResponse,
   InboxReviewItem,
   JobDetail,
   JobListItem,
+  ProfileOverviewResponse,
   ResumeOption,
+  SourcesResponse,
   TaskItem,
   TaskStatus,
   TriageStatus,
 } from "./types";
 
-type TabId = "today" | "jobs" | "applications" | "inbox";
+type TabId =
+  | "today"
+  | "jobs"
+  | "queue"
+  | "discover"
+  | "sources"
+  | "profile"
+  | "applications"
+  | "inbox";
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<TabId>("today");
+  const [activeTab, setActiveTab] = useState<TabId>("jobs");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,6 +44,9 @@ export function App() {
   const [jobs, setJobs] = useState<JobListItem[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobDetail | null>(null);
   const [resumes, setResumes] = useState<ResumeOption[]>([]);
+  const [sourcesData, setSourcesData] = useState<SourcesResponse | null>(null);
+  const [discoveryStatus, setDiscoveryStatus] = useState<DiscoveryStatusResponse | null>(null);
+  const [profileOverview, setProfileOverview] = useState<ProfileOverviewResponse | null>(null);
   const [applications, setApplications] = useState<ApplicationItem[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [inboxFilter, setInboxFilter] = useState("PENDING");
@@ -37,10 +55,13 @@ export function App() {
   const refreshAll = useCallback(async () => {
     setError(null);
     try {
-      const [h, j, r, a, t, inbox] = await Promise.all([
+      const [h, j, r, src, disc, prof, a, t, inbox] = await Promise.all([
         api.getHealth(),
         api.listJobs(),
         api.listResumes(),
+        api.listSources(),
+        api.getDiscoveryStatus(),
+        api.getProfileOverview(),
         api.listApplications(),
         api.listTasks(true),
         api.listInboxReview(inboxFilter),
@@ -48,6 +69,9 @@ export function App() {
       setHealth(h);
       setJobs(j);
       setResumes(r);
+      setSourcesData(src);
+      setDiscoveryStatus(disc);
+      setProfileOverview(prof);
       setApplications(a);
       setTasks(t);
       setInboxItems(inbox);
@@ -61,6 +85,15 @@ export function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // Simple 2-second polling while a local discovery run is active (§10.2).
+  useEffect(() => {
+    if (!discoveryStatus?.worker.active) return undefined;
+    const timer = window.setInterval(() => {
+      void api.getDiscoveryStatus().then(setDiscoveryStatus).catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [discoveryStatus?.worker.active]);
 
   async function runAction(fn: () => Promise<void>, successMessage?: string) {
     setBusy(true);
@@ -77,23 +110,43 @@ export function App() {
     }
   }
 
+  async function handleExport(fmt: "csv" | "json", opts: { queueState?: string; highFit?: boolean }) {
+    const content = await api.exportJobs(fmt, opts);
+    const blob = new Blob([content], {
+      type: fmt === "json" ? "application/json" : "text/csv;charset=utf-8",
+    });
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = `jobs_export.${fmt}`;
+    a.click();
+    URL.revokeObjectURL(blobUrl);
+    setNotice(`Exported jobs_export.${fmt}.`);
+  }
+
+  const needsLinkCount = jobs.filter((j) => j.queue_state === "needs_link").length;
+
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">HITL Job Engine</h1>
+            <h1 className="text-lg font-semibold text-slate-900">Job Intelligence Engine</h1>
             <p className="text-xs text-slate-500">
-              Local-first workspace • Human review required for all submissions and email changes
+              Local-first workspace • Explicit approval required for sources, evidence, and applications
             </p>
           </div>
           <nav className="flex flex-wrap items-center gap-1.5">
             {(
               [
+                ["jobs", `Ranked Jobs (${jobs.length})`],
+                ["queue", `Needs Link (${needsLinkCount})`],
+                ["discover", discoveryStatus?.worker.active ? "Discover • Running" : "Discover"],
+                ["sources", `Sources (${sourcesData?.sources.length ?? 0})`],
+                ["profile", "Profile"],
                 ["today", "Today"],
-                ["jobs", `Jobs (${jobs.length})`],
                 ["applications", `Applications (${applications.length})`],
-                ["inbox", `Inbox Review (${inboxFilter === "PENDING" ? inboxItems.length : "…"})`],
+                ["inbox", "Inbox"],
               ] as [TabId, string][]
             ).map(([tab, label]) => (
               <button
@@ -174,8 +227,7 @@ export function App() {
             onSelectJob={async (jobId: number) => {
               setError(null);
               try {
-                const detail = await api.getJob(jobId);
-                setSelectedJob(detail);
+                setSelectedJob(await api.getJob(jobId));
               } catch (err) {
                 setError(err instanceof Error ? err.message : "Failed to load job details");
               }
@@ -188,6 +240,15 @@ export function App() {
                 }
               }, `Job #${jobId} marked ${status} (preparation only).`)
             }
+            onSplitDuplicate={(jobId: number) =>
+              runAction(async () => {
+                await api.splitDuplicate(jobId);
+                if (selectedJob?.id === jobId) {
+                  setSelectedJob(await api.getJob(jobId));
+                }
+              }, `Cleared duplicate flag on job #${jobId}.`)
+            }
+            onExport={handleExport}
             onRankAll={() =>
               runAction(async () => {
                 const res = await api.rankJobs();
@@ -205,6 +266,108 @@ export function App() {
                 const res = await api.createApplication(payload);
                 const warn = res.warnings.length ? ` Warning: ${res.warnings.join(" ")}` : "";
                 setNotice(`Recorded confirmed application #${res.application_id}.${warn}`);
+              })
+            }
+            busy={busy}
+          />
+        ) : activeTab === "queue" ? (
+          <ReviewQueueView
+            jobs={jobs}
+            onAttachLink={(jobId, url) =>
+              runAction(async () => {
+                await api.patchJob(jobId, { direct_job_url: url });
+              }, `Attached link to job #${jobId}.`)
+            }
+            onUpdateQueue={(jobId, queueState) =>
+              runAction(async () => {
+                await api.patchJob(jobId, { queue_state: queueState });
+              }, `Updated queue state for job #${jobId}.`)
+            }
+            onRankAll={() =>
+              runAction(async () => {
+                const res = await api.rankJobs();
+                setNotice(`Ranked ${res.ranked_count} active jobs.`);
+              })
+            }
+            busy={busy}
+          />
+        ) : activeTab === "discover" ? (
+          <DiscoverView
+            status={discoveryStatus}
+            sources={sourcesData?.sources ?? []}
+            onStartRun={(sourceId) =>
+              runAction(async () => {
+                await api.startDiscoveryRun(sourceId);
+              }, "Discovery started.")
+            }
+            onCancelRun={() =>
+              runAction(async () => {
+                await api.cancelDiscovery();
+              }, "Cancellation requested.")
+            }
+            onIntakeUrls={(urlsText) =>
+              runAction(async () => {
+                const res = await api.intakeUrls(urlsText);
+                setNotice(
+                  `URLs processed: ${res.jobs_created_or_updated} jobs, ${res.saved_source_reviews} saved for source review, ${res.restricted_count} restricted.`,
+                );
+              })
+            }
+            onIntakePost={(payload) =>
+              runAction(async () => {
+                const res = await api.intakeHiringPost(payload);
+                setNotice(`Saved hiring post (job #${res.job_id}, queue=${res.queue_state}).`);
+              })
+            }
+            busy={busy}
+          />
+        ) : activeTab === "sources" ? (
+          <SourcesView
+            data={sourcesData}
+            onSaveSource={(source) =>
+              runAction(async () => {
+                await api.saveSource(source);
+              }, `Saved source '${source.id}' to config/sources.yaml.`)
+            }
+            onPatchSource={(sourceId, patch) =>
+              runAction(async () => {
+                await api.patchSource(sourceId, patch);
+              }, `Updated source '${sourceId}'.`)
+            }
+            busy={busy}
+          />
+        ) : activeTab === "profile" ? (
+          <ProfileView
+            overview={profileOverview}
+            onImport={(payload) =>
+              runAction(async () => {
+                const res = await api.importProfile(payload);
+                const warn = res.warning ? ` Warning: ${res.warning}` : "";
+                setNotice(
+                  `Imported source #${res.source_id} (${res.proposed_count} claims proposed, ${res.conflicting_count} conflicts).${warn}`,
+                );
+              })
+            }
+            onReview={(payload) =>
+              runAction(async () => {
+                const res = await api.reviewProfileEvidence(payload);
+                setNotice(`Updated evidence: approved=${res.approved}, rejected=${res.rejected}.`);
+              })
+            }
+            onBuildSnapshot={(prefs) =>
+              runAction(async () => {
+                const res = await api.buildProfileSnapshot(prefs);
+                setNotice(
+                  `Built verified snapshot v${res.version_number} (${res.master_verified_skills.length} skills).`,
+                );
+              })
+            }
+            onDeleteSource={(sourceId) =>
+              runAction(async () => {
+                const res = await api.deleteProfileSource(sourceId);
+                setNotice(
+                  `Deleted source #${res.source_id} (invalidated ${res.invalidated_scores} cached scores).`,
+                );
               })
             }
             busy={busy}
