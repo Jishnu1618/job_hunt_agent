@@ -50,6 +50,15 @@ from app.discovery.relevance import screen_active_jobs
 from app.discovery.scheduler import reconcile_stale_running_runs, run_multi_source_discovery
 from app.discovery.search import RefinementBudget, run_bounded_discovery
 from app.discovery.service import import_manual_job, list_jobs, load_targets_config, run_discovery
+from app.email_drafting import (
+    GmailAuthError,
+    generate_and_persist_draft,
+    get_gmail_oauth_status,
+    list_email_drafts,
+    save_existing_draft_to_gmail,
+    save_gmail_oauth_client,
+    start_gmail_oauth_loopback,
+)
 from app.llm import ProviderUnavailableError, build_llm_provider, get_quota_summary
 from app.models import ApplicationAttempt, Resume
 from app.profile import load_candidate_profile_from_snapshot, validate_profile_file
@@ -1265,6 +1274,108 @@ def _handle_qa(settings: AppSettings, args: argparse.Namespace) -> int:
     return 1
 
 
+def _handle_email(settings: AppSettings, args: argparse.Namespace) -> int:
+    cmd = args.email_command
+    if cmd == "gmail-setup":
+        try:
+            st = save_gmail_oauth_client(
+                settings,
+                client_id=args.client_id,
+                client_secret=args.client_secret or "",
+            )
+            print(f"Saved Gmail OAuth Client ({st['client_id_preview']}).")
+            return 0
+        except ValueError as exc:
+            print(f"Email FAILED: {exc}")
+            return 1
+
+    if cmd == "gmail-connect":
+        try:
+            auth_url = start_gmail_oauth_loopback(settings)
+            print("Open this URL in your browser to authorize Gmail Drafts:")
+            print(auth_url)
+            input("Press Enter after completing authorization in your browser...")
+            st = get_gmail_oauth_status(settings)
+            print(f"Gmail connected={st['connected']}")
+            return 0 if st["connected"] else 1
+        except GmailAuthError as exc:
+            print(f"Email FAILED: {exc}")
+            return 1
+
+    if settings.db_path is None or not settings.db_path.is_file():
+        print("Email FAILED: database not initialized. Run `app.cli init` first.")
+        return 1
+
+    engine = create_sqlite_engine(settings.db_path)
+    factory = create_session_factory(engine)
+    try:
+        if cmd == "list":
+            drafts = list_email_drafts(factory)
+            for d in drafts:
+                print(
+                    f"id={d['id']} status={d['status']} to={d['recipient_email']} "
+                    f"gmail_id={d['gmail_draft_id'] or '-'} subj={d['subject']!r}"
+                )
+            return 0
+
+        from app.dashboard_service import empty_profile_stub, resolve_active_profile
+
+        with factory() as session:
+            profile = resolve_active_profile(session, settings)
+        if profile is None:
+            profile = merge_identity_into_profile(empty_profile_stub(), settings)
+
+        if cmd == "draft":
+            jd_text = args.jd_text or ""
+            if args.jd_file is not None:
+                jd_text = args.jd_file.read_text(encoding="utf-8")
+            prov = None
+            if settings.enable_local_llm:
+                try:
+                    prov = build_llm_provider(settings, classification="PRIVATE")
+                except ProviderUnavailableError:
+                    prov = None
+            res = generate_and_persist_draft(
+                factory,
+                settings,
+                recipient_email=args.to,
+                profile=profile,
+                job_id=args.job_id,
+                resume_id=args.resume_id,
+                company=args.company or "",
+                role_title=args.role or "",
+                job_description=jd_text,
+                tone=args.tone,
+                provider=prov,
+                save_to_gmail_now=bool(args.save_to_gmail),
+            )
+            print(
+                f"Draft #{res['id']} [{res['status']}] ({res['generation_source']}): "
+                f"to={res['recipient_email']} subj={res['subject']!r}"
+            )
+            if res["gmail_draft_id"]:
+                print(f"Gmail Draft ID: {res['gmail_draft_id']}")
+            return 0
+
+        if cmd == "save-gmail":
+            res = save_existing_draft_to_gmail(
+                factory,
+                settings,
+                draft_id=args.draft_id,
+                profile=profile,
+            )
+            print(
+                f"Saved draft #{res['id']} to Gmail Drafts: gmail_draft_id={res['gmail_draft_id']}"
+            )
+            return 0
+    except (GmailAuthError, LookupError, PolicyViolationError, ValueError, OSError) as exc:
+        print(f"Email FAILED: {exc}")
+        return 1
+    finally:
+        engine.dispose()
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI argument parser."""
     parser = argparse.ArgumentParser(prog="app.cli", description="Local-First HITL Job Engine CLI")
@@ -1490,6 +1601,34 @@ def build_parser() -> argparse.ArgumentParser:
     qa_del = qa_sub.add_parser("delete", help="Delete a Q&A entry")
     qa_del.add_argument("entry_id", type=int)
 
+    email_parser = subparsers.add_parser(
+        "email", help="Draft custom application emails and save them to Gmail Drafts"
+    )
+    email_sub = email_parser.add_subparsers(dest="email_command", required=True)
+    email_sub.add_parser("list", help="List custom email drafts")
+
+    em_draft = email_sub.add_parser("draft", help="Generate a custom application email draft")
+    em_draft.add_argument("--to", required=True, help="Recipient email address")
+    em_draft.add_argument("--company", default=None)
+    em_draft.add_argument("--role", default=None)
+    em_draft.add_argument("--jd-text", default=None)
+    em_draft.add_argument("--jd-file", type=Path, default=None)
+    em_draft.add_argument("--job-id", type=int, default=None)
+    em_draft.add_argument("--resume-id", type=int, default=None)
+    em_draft.add_argument(
+        "--tone", choices=["concise", "enthusiastic", "referral"], default="concise"
+    )
+    em_draft.add_argument("--save-to-gmail", action="store_true")
+
+    em_save = email_sub.add_parser("save-gmail", help="Push an existing draft to Gmail Drafts")
+    em_save.add_argument("draft_id", type=int)
+
+    em_setup = email_sub.add_parser("gmail-setup", help="Save Gmail Desktop App OAuth credentials")
+    em_setup.add_argument("--client-id", required=True)
+    em_setup.add_argument("--client-secret", default="")
+
+    email_sub.add_parser("gmail-connect", help="Authorize Gmail compose-only Drafts access")
+
     return parser
 
 
@@ -1570,6 +1709,8 @@ def main(
         return _handle_apply(active_settings, args)
     if args.command == "qa":
         return _handle_qa(active_settings, args)
+    if args.command == "email":
+        return _handle_email(active_settings, args)
 
     parser.print_help()
     return 1

@@ -3,6 +3,9 @@ import type {
   ApplicationItem,
   ApplicationWorkerStatus,
   DiscoveryStatusResponse,
+  EmailDraftItem,
+  EmailTone,
+  GmailOAuthStatus,
   HealthResponse,
   InboxReviewItem,
   JobDetail,
@@ -417,4 +420,58 @@ export const api = {
 
   deleteQaBank: (entryId: number) =>
     apiRequest<{ deleted_id: number }>(`/api/profile/qa-bank/${entryId}`, { method: "DELETE" }),
+
+  listEmailDrafts: () => apiRequest<EmailDraftItem[]>("/api/email-drafts"),
+
+  generateEmailDraft: (payload: {
+    recipient_email: string;
+    job_id?: number | null;
+    resume_id?: number | null;
+    company?: string;
+    role_title?: string;
+    job_description?: string;
+    tone?: EmailTone;
+    save_to_gmail?: boolean;
+  }) =>
+    apiRequest<EmailDraftItem>("/api/email-drafts/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  patchEmailDraft: (
+    draftId: number,
+    payload: {
+      recipient_email?: string;
+      subject?: string;
+      body_text?: string;
+      resume_id?: number | null;
+      clear_resume?: boolean;
+    },
+  ) =>
+    apiRequest<EmailDraftItem>(`/api/email-drafts/${draftId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  saveEmailDraftToGmail: (draftId: number) =>
+    apiRequest<EmailDraftItem>(`/api/email-drafts/${draftId}/save-to-gmail`, {
+      method: "POST",
+    }),
+
+  deleteEmailDraft: (draftId: number) =>
+    apiRequest<{ deleted_id: number }>(`/api/email-drafts/${draftId}`, { method: "DELETE" }),
+
+  getGmailOAuthStatus: () => apiRequest<GmailOAuthStatus>("/api/gmail/oauth/status"),
+
+  saveGmailOAuthClient: (payload: { client_id: string; client_secret?: string }) =>
+    apiRequest<GmailOAuthStatus>("/api/gmail/oauth/client", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  startGmailOAuth: () =>
+    apiRequest<{ auth_url: string }>("/api/gmail/oauth/start", { method: "POST" }),
+
+  disconnectGmailOAuth: () =>
+    apiRequest<GmailOAuthStatus>("/api/gmail/oauth/disconnect", { method: "POST" }),
 };

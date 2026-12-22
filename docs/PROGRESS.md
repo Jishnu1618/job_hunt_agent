@@ -1,8 +1,8 @@
 # Development progress
 
 Authoritative specification: `JOB_DISCOVERY_RANKING_SPEC.md` (sole authority for current build)
-Current milestone: **M0–M6 & A1–A5 Complete** (supervised single-portal live pilot awaiting owner trigger)
-Status: Milestones A1–A5 complete (`127 passed` in `pytest`, `101 files already formatted`, Ruff clean, React ESLint & Vite production build clean).
+Current milestone: **M0–M6, A1–A5 & Custom Email Drafts Complete**
+Status: Custom Email Drafting & Gmail Drafts (`0011_email_drafts`) complete (`133 passed` in `pytest`, `105 files already formatted`, Ruff clean, React ESLint & Vite production build clean).
 
 ## Milestones
 - [x] **M0 — Foundation and feasibility**
@@ -52,6 +52,9 @@ Status: Milestones A1–A5 complete (`127 passed` in `pytest`, `101 files alread
 - [x] **A5 — Dashboard UI Controls & Live Controlled Pilot Prep**
   - [x] Added Hard Stop 1 preparation in `JobsView.tsx`, HITL session controls & pending screening approval editor + Hard Stop 2 manual submission confirmation in `ApplicationsView.tsx`, and Local Extended Identity & Q&A Bank editor in `ProfileView.tsx` (`App.tsx`, `api.ts`, `types.ts`)
   - [x] Updated `README.md` with HITL application Hard Stops, private local-only policy, and supervised single-portal pilot instructions
+- [x] **Custom Email Drafting & Gmail Drafts (`0011_email_drafts`)**
+  - [x] Migration `0011_email_drafts` + `EmailDraft` ORM model (`app/models.py`), `app/email_drafting.py` (`PRIVATE` Ollama/deterministic drafter, verified PDF/DOCX MIME attachments, PKCE `gmail.compose` OAuth client/token storage in `keyring` with `drafts.create`-only upload)
+  - [x] CSRF-protected `/api/email-drafts*` & `/api/gmail/oauth/*` API routes (`app/api.py`), `email draft|list|save-gmail|gmail-setup|gmail-connect` CLI commands (`app/cli.py`), React `EmailDraftsView.tsx`, and `tests/unit/test_email_drafting.py` + `tests/integration/test_email_drafts_api.py`
 
 ## Existing Reusable Modules vs. Conflicts Resolved
 - Preserved working foundation/discovery/ranking/API/UI modules from earlier iterations (`app/db.py`, `app/backup.py`, `app/discovery/*`, `app/ranking.py`, `app/tracking.py`, `app/api.py`, `frontend/`).
@@ -72,16 +75,17 @@ Status: Milestones A1–A5 complete (`127 passed` in `pytest`, `101 files alread
 - M5 profile uploads avoid `python-multipart` and reject arbitrary filesystem path strings (`extra="forbid"`), decoding owner-selected base64 uploads (<=10 MB, `.pdf/.docx/.txt/.md/.csv`) strictly into managed workspace runtime directories behind Host/Origin/SameSite-cookie/CSRF checks. Exports explicitly exclude candidate PII and local paths.
 - M6 enforces a deterministic UTC daily cloud budget (`daily_cloud_request_budget`, persisted in `data/provider_quota.json`) and shared `_post_with_retry` bounded single-retry handling on transient failures while keeping zero paid OpenRouter fallback and offline Ollama/manual-intake operation intact.
 - A1–A5 enforce strict `PRIVATE`-only inference (`assert_private_application_provider`), a `click_submit`-free schema (`ApplicationActionProposal`), multi-signal + live DOM TOCTOU anti-submit checks (`is_final_submission_button` + pre-click DOM re-evaluation), viewport-aware observation across both `app/discovery/browser.py` and `app/application/browser.py`, single-batched `PRIVATE` LLM field mapping (`map_form_fields_batched`), and a separate `app_browser_profile` headed context so Hard Stops 1 & 2 preserve human control.
+- Custom Email Drafting enforces `PRIVATE`-only inference (`OllamaProvider` / deterministic verified fallback, blocking cloud models with `PrivacyPolicyError`), constructs RFC-2822 MIME messages with optional SHA-256-verified resume attachments, and authorizes strictly `gmail.compose` against `users/me/drafts` (never sending emails automatically).
 
 ## Test Results
 - `uv lock` & `uv sync --locked` — passed (`50` packages, including `pypdf==5.9.0`, `python-docx==1.2.0`, `playwright==1.66.0`, `keyring==25.7.0`).
 - Live connectivity check (`keyring` -> `GroqProvider` `qwen/qwen3.8-27b` & `GeminiProvider` `gemini-3.5-flash-lite`) — both returned valid structured JSON `{"ok": true}` on synthetic non-PII ping prompts.
 - Live local Ollama check (`OllamaProvider` `qwen3.5:4b` on `http://127.0.0.1:11434`) — `qwen3.5:4b` (`3.3 GB`) pulled and verified live (`{"ok": true, "skills": ["Python"]}`, `48.93s` CPU cold start, `44` prompt / `280` completion tokens).
-- `uv run pytest --tb=short` — passed (`127 passed, 1 warning in 58.90s`, including M0–M6 discovery/ranking/reliability plus A1–A5 `test_application_policy.py`, `test_application_browser.py`, `test_application_agent.py`, and `test_application_api.py`).
+- `uv run pytest --tb=short` — passed (`133 passed, 1 warning in 58.31s`, covering M0–M6, A1–A5, `tests/unit/test_email_drafting.py`, and `tests/integration/test_email_drafts_api.py`).
 - `uv run ruff check .` — passed (`All checks passed!`).
-- `uv run ruff format --check .` — passed (`101 files already formatted`).
+- `uv run ruff format --check .` — passed (`105 files already formatted`).
 - `scripts/*.ps1` PowerShell AST validation (`System.Management.Automation.Language.Parser::ParseFile`) — passed (`setup_windows.ps1`, `run_dashboard.ps1`, `run_discovery.ps1`).
-- Frontend `npm run lint` & `npm run build` (`tsc -b && vite build`) — passed (`38 modules transformed`, built `dist/index.html` cleanly in `722ms` with A5 HITL Application UI controls).
+- Frontend `npm run lint` & `npm run build` (`tsc -b && vite build`) — passed (`40 modules transformed`, built `dist/index.html` cleanly in `975ms` including `EmailDraftsView.tsx`).
 
 ## Known Issues & External Blockers
 - Live external aggregator URLs and official company career portals (`config/sources.yaml`) remain disabled until the owner provides approved URLs and marks `access_status: approved` + `enabled: true` for live runs.

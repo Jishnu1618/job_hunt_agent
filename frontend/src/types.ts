@@ -396,3 +396,33 @@ export interface QaBankItem {
   evidence_ids: string[];
   approved: boolean;
 }
+
+export type EmailTone = "concise" | "enthusiastic" | "referral";
+
+export interface EmailDraftItem {
+  id: number;
+  job_id: number | null;
+  resume_id: number | null;
+  recipient_email: string;
+  company: string;
+  role_title: string;
+  job_description: string;
+  tone: EmailTone | string;
+  subject: string;
+  body_text: string;
+  grounded_evidence: string[];
+  generation_source: string;
+  gmail_draft_id: string | null;
+  gmail_message_id: string | null;
+  status: "drafted" | "saved_to_gmail" | "gmail_error" | string;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GmailOAuthStatus {
+  client_configured: boolean;
+  client_id_preview: string | null;
+  connected: boolean;
+  scope: string;
+}

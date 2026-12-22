@@ -528,3 +528,42 @@ class QaBankEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class EmailDraft(Base):
+    """Custom HITL application/outreach email draft optionally saved to Gmail Drafts."""
+
+    __tablename__ = "email_drafts"
+    __table_args__ = (
+        Index("ix_email_drafts_status", "status"),
+        Index("ix_email_drafts_job_id", "job_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    resume_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("resumes.id", ondelete="SET NULL"), nullable=True
+    )
+    recipient_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    company: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    role_title: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    job_description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tone: Mapped[str] = mapped_column(String(32), nullable=False, default="concise")
+    subject: Mapped[str] = mapped_column(String(500), nullable=False)
+    body_text: Mapped[str] = mapped_column(Text, nullable=False)
+    grounded_evidence_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    generation_source: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="deterministic_template"
+    )
+    gmail_draft_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    gmail_message_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="drafted")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )

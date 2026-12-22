@@ -61,6 +61,19 @@ from app.discovery.intake import (
 from app.discovery.manual import UnsafeUrlError
 from app.discovery.policy import PolicyViolationError
 from app.discovery.service import import_manual_job
+from app.email_drafting import (
+    EmailTone,
+    GmailAuthError,
+    delete_email_draft,
+    disconnect_gmail_oauth,
+    generate_and_persist_draft,
+    get_gmail_oauth_status,
+    list_email_drafts,
+    save_existing_draft_to_gmail,
+    save_gmail_oauth_client,
+    start_gmail_oauth_loopback,
+    update_email_draft,
+)
 from app.inbox import list_inbox_review_items, resolve_inbox_item
 from app.llm import LLMProvider, ProviderUnavailableError, build_llm_provider, get_quota_summary
 from app.models import Application, ApplicationAttempt, DiscoveryRun, Job, Resume
@@ -347,6 +360,42 @@ class LocalIdentityPatchRequest(BaseModel):
     github_url: str | None = None
     highest_degree: str | None = None
     gpa_text: str | None = None
+
+
+class EmailDraftGenerateRequest(BaseModel):
+    """Payload for POST /api/email-drafts/generate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_email: str = Field(min_length=3, max_length=320)
+    job_id: int | None = Field(default=None, ge=1)
+    resume_id: int | None = Field(default=None, ge=1)
+    company: str = Field(default="", max_length=200)
+    role_title: str = Field(default="", max_length=300)
+    job_description: str = Field(default="", max_length=40000)
+    tone: EmailTone = "concise"
+    save_to_gmail: bool = False
+
+
+class EmailDraftPatchRequest(BaseModel):
+    """Payload for PATCH /api/email-drafts/{draft_id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_email: str | None = Field(default=None, min_length=3, max_length=320)
+    subject: str | None = Field(default=None, min_length=1, max_length=500)
+    body_text: str | None = Field(default=None, min_length=1, max_length=10000)
+    resume_id: int | None = Field(default=None, ge=1)
+    clear_resume: bool = False
+
+
+class GmailOAuthClientRequest(BaseModel):
+    """Payload for POST /api/gmail/oauth/client."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=400)
+    client_secret: str = Field(default="", max_length=400)
 
 
 def _extract_host_without_port(raw_host: str) -> str:
@@ -1499,6 +1548,129 @@ def create_app(
         except LookupError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         return {"id": task.id, "status": task.status}
+
+    @app.get("/api/email-drafts")
+    def api_list_email_drafts(factory: DbFactory) -> list[dict[str, object]]:
+        return list_email_drafts(factory)
+
+    @app.post("/api/email-drafts/generate", status_code=status.HTTP_201_CREATED)
+    def api_generate_email_draft(
+        payload: EmailDraftGenerateRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        with factory() as session:
+            active_profile = resolve_active_profile(session, active_settings)
+            if active_profile is None:
+                from app.application.service import merge_identity_into_profile
+                from app.dashboard_service import empty_profile_stub
+
+                active_profile = merge_identity_into_profile(empty_profile_stub(), active_settings)
+
+        draft_provider = llm_provider_override
+        if draft_provider is None and active_settings.enable_local_llm:
+            try:
+                draft_provider = build_llm_provider(active_settings, classification="PRIVATE")
+            except ProviderUnavailableError:
+                draft_provider = None
+
+        try:
+            return generate_and_persist_draft(
+                factory,
+                active_settings,
+                recipient_email=payload.recipient_email,
+                profile=active_profile,
+                job_id=payload.job_id,
+                resume_id=payload.resume_id,
+                company=payload.company,
+                role_title=payload.role_title,
+                job_description=payload.job_description,
+                tone=payload.tone,
+                provider=draft_provider,
+                save_to_gmail_now=payload.save_to_gmail,
+                http_client=http_client_override,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except GmailAuthError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except (PolicyViolationError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.patch("/api/email-drafts/{draft_id}")
+    def api_patch_email_draft(
+        draft_id: int,
+        payload: EmailDraftPatchRequest,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        try:
+            return update_email_draft(
+                factory,
+                draft_id,
+                recipient_email=payload.recipient_email,
+                subject=payload.subject,
+                body_text=payload.body_text,
+                resume_id=payload.resume_id,
+                clear_resume=payload.clear_resume,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/email-drafts/{draft_id}/save-to-gmail")
+    def api_save_email_draft_to_gmail(
+        draft_id: int,
+        factory: DbFactory,
+    ) -> dict[str, object]:
+        with factory() as session:
+            active_profile = resolve_active_profile(session, active_settings)
+        try:
+            return save_existing_draft_to_gmail(
+                factory,
+                active_settings,
+                draft_id=draft_id,
+                profile=active_profile,
+                http_client=http_client_override,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except (GmailAuthError, PolicyViolationError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.delete("/api/email-drafts/{draft_id}")
+    def api_delete_email_draft(draft_id: int, factory: DbFactory) -> dict[str, int]:
+        try:
+            delete_email_draft(factory, draft_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return {"deleted_id": draft_id}
+
+    @app.get("/api/gmail/oauth/status")
+    def api_gmail_oauth_status() -> dict[str, object]:
+        return get_gmail_oauth_status(active_settings)
+
+    @app.post("/api/gmail/oauth/client")
+    def api_save_gmail_oauth_client(payload: GmailOAuthClientRequest) -> dict[str, object]:
+        try:
+            return save_gmail_oauth_client(
+                active_settings,
+                client_id=payload.client_id,
+                client_secret=payload.client_secret,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/gmail/oauth/start")
+    def api_start_gmail_oauth() -> dict[str, str]:
+        try:
+            auth_url = start_gmail_oauth_loopback(active_settings)
+            return {"auth_url": auth_url}
+        except GmailAuthError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.post("/api/gmail/oauth/disconnect")
+    def api_disconnect_gmail_oauth() -> dict[str, object]:
+        return disconnect_gmail_oauth(active_settings)
 
     index_html = resolved_dist / "index.html"
     if resolved_dist.is_dir() and index_html.is_file():

@@ -37,6 +37,8 @@ uv run python -m app.cli qa add --question "Notice period" --answer "Immediate"
 uv run python -m app.cli apply prepare <job_id> --resume-id <resume_id>
 uv run python -m app.cli apply run <attempt_id>
 uv run python -m app.cli apply confirm <attempt_id> --confirm --submitted-now
+uv run python -m app.cli email draft --to <recruiter@company.com> --company "<Company>" --role "<Role>" --jd-text "<JD>" --save-to-gmail
+uv run python -m app.cli email list
 .\scripts\setup_windows.ps1
 .\scripts\run_dashboard.ps1
 .\scripts\run_discovery.ps1
@@ -79,6 +81,7 @@ uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine
 - **M5 (Local Dashboard):** Complete (loopback FastAPI API in `app/api.py` + `app/dashboard_service.py` with Host/Origin/SameSite-cookie/CSRF protection for profile upload/URL/paste import, evidence review, snapshot preferences, YAML source configuration, in-process single-run discovery start/cancel/status polling, bulk URL/hiring-post intake, ranked jobs explainability, missing-link attachment, duplicate merge/split, and PII-free CSV/JSON export; built React/Vite UI in `frontend/`).
 - **M6 (Reliability, Pilot & Packaging):** Complete (`app/llm/quota.py` `daily_cloud_request_budget` + bounded single-retry backoff across `Ollama`/`Groq`/`OpenRouter`/`Gemini` with `:free`-only OpenRouter enforcement, stale/abandoned `"running"` run reconciliation into `"interrupted"` preserving partial jobs, backup/restore verification including `sources.yaml` and `scoring.yaml` via `restore <archive> --to <dir>`, synthetic benchmark `app/evaluation.py`, and Windows helper scripts in `scripts/`).
 - **A1–A5 (HITL Application Browser Agent):** Complete (`0010_application_agent` migration, `app/application/` policy/browser/qa_bank/batched `PRIVATE` mapper/LLM-directed agent/service, viewport-aware scrolling in discovery & forms, multi-signal TOCTOU anti-submit checks, `apply` & `qa` CLI commands, CSRF-protected API endpoints, and React UI controls in `JobsView`, `ApplicationsView`, and `ProfileView`).
+- **Custom Email Drafting & Gmail Drafts (`email_drafts`):** Complete (`0011_email_drafts` migration, `app/email_drafting.py` `PRIVATE`-only email drafter with verified resume attachment + Google OAuth2 `gmail.compose` Drafts API integration, `/api/email-drafts*` & `/api/gmail/oauth/*` endpoints, `app.cli email` commands, and **Email Drafts** UI tab — draft-only, never auto-sends).
 - **Live Status:** Live Groq (`qwen/qwen3.8-27b`) and Gemini (`gemini-3.5-flash-lite`) API connectivity verified from Windows Credential Manager (`keyring`), and local Ollama (`qwen3.5:4b`) verified live; discovery, aggregation, M4 ranking, and A1–A5 HITL application prefill are verified against local `127.0.0.1` Playwright fixtures. Supervised single-portal live pilot runs remain owner-triggered.
 
 ### HITL Application Browser Agent (Two Hard Stops)
@@ -87,6 +90,12 @@ uv run python -c "import getpass, keyring; keyring.set_password('hitl-job-engine
 2. **Hard Stop 1 (Prepare):** On a `ready` job in the dashboard `Ranked Jobs` tab (or `app.cli apply prepare <job_id>`), click **Prepare HITL Application (Hard Stop 1)** and confirm your resume variant.
 3. **Prefill & Screening Approval:** Launch **Prefill (Headed)** in `Applications`. Pending screening answers pause at `awaiting_answer_approval`; CAPTCHA/login gates pause at `needs_human`.
 4. **Hard Stop 2 (Review & Personal Submit):** The agent blocks submission at multiple DOM/action signals and pauses at `ready_for_final_review` with the headed browser open. Inspect every field, **personally click Submit on the employer portal**, and then click **Confirm Manually Submitted** (`app.cli apply confirm <attempt_id> --confirm`). Test one supported live portal under supervision before expanding portal coverage.
+
+### Custom Email Drafting & Gmail Drafts (`gmail.compose` Draft-Only)
+
+1. **Privacy & Safety:** Emails are drafted strictly locally (`PRIVATE` Ollama `qwen3.5:4b` or deterministic verified fallback) and saved ONLY to **Gmail Drafts** (`drafts.create`); nothing is ever sent automatically.
+2. **One-time Gmail OAuth setup:** In Google Cloud Console, enable **Gmail API**, set up OAuth Consent Screen (add your Gmail address as a Test User), create an **OAuth Client ID (Desktop app)**, and enter your Client ID/Secret in the dashboard **Email Drafts -> Configure OAuth Client** (or `app.cli email gmail-setup --client-id ... --client-secret ...`), then click **Connect Gmail Drafts** (`gmail-connect`).
+3. **Draft & Attach:** Enter a recipient email address and job description details (or pre-fill from any ranked job), optionally select a verified PDF/DOCX resume to attach, review/edit the generated draft, and click **Save to Gmail Drafts**.
 
 ### Offline & Quota-Limited Mode
 

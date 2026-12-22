@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { ApplicationsView } from "./components/ApplicationsView";
 import { DiscoverView } from "./components/DiscoverView";
+import { EmailDraftsView } from "./components/EmailDraftsView";
 import { InboxReviewView } from "./components/InboxReviewView";
 import { JobsView } from "./components/JobsView";
 import { ProfileView } from "./components/ProfileView";
@@ -14,6 +15,8 @@ import type {
   ApplicationItem,
   ApplicationWorkerStatus,
   DiscoveryStatusResponse,
+  EmailDraftItem,
+  GmailOAuthStatus,
   HealthResponse,
   InboxReviewItem,
   JobDetail,
@@ -35,6 +38,7 @@ type TabId =
   | "discover"
   | "sources"
   | "profile"
+  | "email"
   | "applications"
   | "inbox";
 
@@ -66,27 +70,32 @@ export function App() {
   const [appWorker, setAppWorker] = useState<ApplicationWorkerStatus | null>(null);
   const [localIdentity, setLocalIdentity] = useState<LocalIdentityConfig | null>(null);
   const [qaBank, setQaBank] = useState<QaBankItem[]>([]);
+  const [emailDrafts, setEmailDrafts] = useState<EmailDraftItem[]>([]);
+  const [gmailStatus, setGmailStatus] = useState<GmailOAuthStatus | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [inboxFilter, setInboxFilter] = useState("PENDING");
   const [inboxItems, setInboxItems] = useState<InboxReviewItem[]>([]);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [h, j, r, src, disc, prof, a, atts, aw, ident, qas, t, inbox] = await Promise.all([
-        api.getHealth(),
-        api.listJobs(),
-        api.listResumes(),
-        api.listSources(),
-        api.getDiscoveryStatus(),
-        api.getProfileOverview(),
-        api.listApplications(),
-        api.listAttempts(),
-        api.getApplicationWorkerStatus(),
-        api.getLocalIdentity(),
-        api.listQaBank(),
-        api.listTasks(true),
-        api.listInboxReview(inboxFilter),
-      ]);
+      const [h, j, r, src, disc, prof, a, atts, aw, ident, qas, drafts, gStatus, t, inbox] =
+        await Promise.all([
+          api.getHealth(),
+          api.listJobs(),
+          api.listResumes(),
+          api.listSources(),
+          api.getDiscoveryStatus(),
+          api.getProfileOverview(),
+          api.listApplications(),
+          api.listAttempts(),
+          api.getApplicationWorkerStatus(),
+          api.getLocalIdentity(),
+          api.listQaBank(),
+          api.listEmailDrafts(),
+          api.getGmailOAuthStatus(),
+          api.listTasks(true),
+          api.listInboxReview(inboxFilter),
+        ]);
       setHealth(h);
       setJobs(j);
       setResumes(r);
@@ -98,6 +107,8 @@ export function App() {
       setAppWorker(aw);
       setLocalIdentity(ident);
       setQaBank(qas);
+      setEmailDrafts(drafts);
+      setGmailStatus(gStatus);
       setTasks(t);
       setInboxItems(inbox);
     } catch (err) {
@@ -196,6 +207,7 @@ export function App() {
                 ["discover", discoveryStatus?.worker.active ? "Discover • Live" : "Discover"],
                 ["sources", `Sources (${sourcesData?.sources.length ?? 0})`],
                 ["profile", "Profile"],
+                ["email", `Email Drafts (${emailDrafts.length})`],
                 ["today", "Today"],
                 [
                   "applications",
@@ -462,6 +474,70 @@ export function App() {
               runAction(async () => {
                 await api.addApplicationEvent(appId, payload);
               }, "Application event recorded.")
+            }
+            busy={busy}
+          />
+        ) : activeTab === "email" ? (
+          <EmailDraftsView
+            drafts={emailDrafts}
+            gmailStatus={gmailStatus}
+            jobs={jobs}
+            resumes={resumes}
+            onGenerateDraft={(payload) =>
+              runAction(async () => {
+                const res = await api.generateEmailDraft(payload);
+                pushToast(
+                  "success",
+                  res.status === "saved_to_gmail"
+                    ? `Draft #${res.id} saved to Gmail Drafts (${res.gmail_draft_id}).`
+                    : `Draft #${res.id} generated (${res.generation_source}).`,
+                );
+              })
+            }
+            onPatchDraft={(draftId, payload) =>
+              runAction(async () => {
+                await api.patchEmailDraft(draftId, payload);
+              }, `Saved changes to Draft #${draftId}.`)
+            }
+            onSaveToGmail={(draftId) =>
+              runAction(async () => {
+                const res = await api.saveEmailDraftToGmail(draftId);
+                pushToast("success", `Saved to Gmail Drafts (id=${res.gmail_draft_id}).`);
+              })
+            }
+            onDeleteDraft={(draftId) =>
+              runAction(async () => {
+                await api.deleteEmailDraft(draftId);
+              }, `Deleted Draft #${draftId}.`)
+            }
+            onSaveGmailClient={(payload) =>
+              runAction(async () => {
+                await api.saveGmailOAuthClient(payload);
+              }, "Saved Google OAuth Client locally.")
+            }
+            onConnectGmail={() =>
+              runAction(async () => {
+                const { auth_url } = await api.startGmailOAuth();
+                window.open(auth_url, "_blank", "noopener,noreferrer");
+                pushToast("info", "Complete Google sign-in in the new tab to authorize Gmail Drafts.");
+                const pollStart = Date.now();
+                const timer = window.setInterval(() => {
+                  void api.getGmailOAuthStatus().then((st) => {
+                    if (st.connected || Date.now() - pollStart > 120000) {
+                      window.clearInterval(timer);
+                      if (st.connected) {
+                        setGmailStatus(st);
+                        pushToast("success", "Gmail Drafts connected.");
+                      }
+                    }
+                  });
+                }, 2000);
+              })
+            }
+            onDisconnectGmail={() =>
+              runAction(async () => {
+                await api.disconnectGmailOAuth();
+              }, "Disconnected Gmail OAuth token.")
             }
             busy={busy}
           />
